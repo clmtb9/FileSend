@@ -63,6 +63,23 @@ h1.brand {
   align-items: center;
   gap: 10px;
 }
+.logo-light {
+  display: none;
+}
+:root[data-theme='light'] .logo-dark {
+  display: none;
+}
+:root[data-theme='light'] .logo-light {
+  display: block;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .logo-dark {
+    display: none;
+  }
+  :root:not([data-theme='dark']) .logo-light {
+    display: block;
+  }
+}
 h2 {
   margin: 0;
   font-size: 0.78rem;
