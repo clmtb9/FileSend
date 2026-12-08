@@ -104,6 +104,13 @@ const mgr = new PeerManager(me.id, {
 
 const label = (t: Transfer) => (t.files.length === 1 ? t.files[0].path : `${t.files.length} fichiers`) + ` (${fmtSize(t.total)})`;
 
+const dirIcon = (dir: 'in' | 'out') =>
+  `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex:none;color:${dir === 'in' ? 'var(--ok)' : 'var(--accent)'}" aria-hidden="true"><path d="M16 16h2a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 8.2 6.8 4 4 0 0 0 6 14.5h2"/>${
+    dir === 'out'
+      ? '<path d="M12 20v-9m-3.5 3.5L12 11l3.5 3.5"/>'
+      : '<path d="M12 11v9m-3.5-3.5L12 20l3.5-3.5"/>'
+  }</svg>`;
+
 function renderStatus() {
   $('#status').classList.toggle('on', !!rooms.get('local')?.open);
   $('#status').title = rooms.get('local')?.open ? 'Connecté au serveur' : 'Serveur injoignable';
@@ -146,7 +153,7 @@ function renderTransfers() {
           : live
             ? `<button class="btn danger" data-act="cancel" data-id="${t.id}">Stopper</button>`
             : `<button class="link" data-act="dismiss" data-id="${t.id}">✕</button>`;
-      return `<div class="item"><span>${t.dir === 'in' ? '⬇️' : '⬆️'}</span><div class="grow">
+      return `<div class="item">${dirIcon(t.dir)}<div class="grow">
         <div class="name">${esc(label(t))}</div>
         <small>${t.dir === 'in' ? 'de' : 'vers'} ${esc(t.peerName)} · ${STATUS[t.status]}${t.error ? ' — ' + esc(t.error) : ''}${t.status === 'active' ? ` · ${pct}%` : ''}</small>
         ${t.status === 'active' ? `<progress max="100" value="${pct}"></progress>` : ''}
@@ -160,7 +167,7 @@ function renderInbox() {
   $('#inbox-sec').hidden = !list.length;
   $('#inbox').innerHTML = list
     .map(
-      (i) => `<div class="item"><span>📦</span><div class="grow">
+      (i) => `<div class="item">${dirIcon('in')}<div class="grow">
         <div class="name">${esc(i.name)}</div>
         <small>de ${esc(i.from)} · ${fmtSize(i.size)} · ${new Date(i.at).toLocaleString('fr-FR')}</small>
       </div>
@@ -176,7 +183,7 @@ function renderHistory() {
     ? h
         .slice(0, 30)
         .map(
-          (i) => `<div class="item"><span>${i.dir === 'in' ? '⬇️' : '⬆️'}</span><div class="grow">
+          (i) => `<div class="item">${dirIcon(i.dir)}<div class="grow">
             ${i.text ? `<div class="txt">${esc(i.text)}</div>` : `<div class="name">${esc(i.name)}</div>`}
             <small>${i.dir === 'in' ? 'de' : 'vers'} ${esc(i.peer)} · ${i.kind === 'file' ? fmtSize(i.size) + ' · ' : ''}${new Date(i.at).toLocaleString('fr-FR')}${i.status === 'fail' ? ' · échec' : i.status === 'cancel' ? ' · annulé' : ''}</small>
           </div>${i.text ? `<button class="btn alt" data-act="copy-hist" data-id="${i.id}">Copier</button>` : i.url ? `<a class="btn alt" href="${esc(i.url)}" download="${esc(i.name)}">Retélécharger</a>` : ''}</div>`,
@@ -188,7 +195,7 @@ function renderHistory() {
 function renderBanner() {
   const n = share ? share.items.length + (share.text ? 1 : 0) : 0;
   $('#banner').innerHTML = share
-    ? `<div class="banner"><span>⬆️ ${n} élément(s) à envoyer — choisissez un appareil</span><button class="btn alt" data-act="cancel-share">Annuler</button></div>`
+    ? `<div class="banner"><span style="display:flex;align-items:center;gap:8px">${dirIcon('out')} ${n} élément(s) à envoyer — choisissez un appareil</span><button class="btn alt" data-act="cancel-share">Annuler</button></div>`
     : '';
 }
 
