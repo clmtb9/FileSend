@@ -1,6 +1,7 @@
 name = "filesend"
 main = "src/index.ts"
 compatibility_date = "2025-01-01"
+keep_vars = true
 
 # La PWA (web/dist) est servie par le même Worker ; seul /ws passe par le code.
 [assets]
