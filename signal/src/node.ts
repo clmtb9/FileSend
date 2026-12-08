@@ -82,10 +82,11 @@ async function handleLocalR2(req: http.IncomingMessage, res: http.ServerResponse
     }
     const meta = JSON.parse(fs.readFileSync(file + '.json', 'utf8'));
     const stat = fs.statSync(file);
+    const disp = url.searchParams.get('inline') === '1' ? 'inline' : 'attachment';
     res.writeHead(200, {
       'Content-Type': meta.type || 'application/octet-stream',
       'Content-Length': stat.size,
-      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
+      'Content-Disposition': `${disp}; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
       'Accept-Ranges': 'bytes',
     });
     fs.createReadStream(file).pipe(res);
@@ -129,6 +130,7 @@ const server = http.createServer((req, res) => {
 });
 
 const rooms = new Map<string, Room>();
+const pending = new Map<string, { from: string; fromName: string; data: unknown; at: number }[]>();
 const wss = new WebSocketServer({ noServer: true });
 
 const isPrivate = (ip: string) =>
@@ -145,13 +147,29 @@ server.on('upgrade', (req, socket, head) => {
 
   wss.handleUpgrade(req, socket, head, (ws) => {
     let room = rooms.get(key);
-    if (!room) rooms.set(key, (room = new Room(roomMax(key))));
+    if (!room) {
+      room = new Room(roomMax(key), (to, from, data: any) => {
+        if (!key.startsWith('pair:') || data?.t !== 'r2-file') return;
+        const pk = `${key}:${to}`;
+        const list = pending.get(pk) ?? [];
+        list.push({ from: from.id, fromName: from.name, data, at: Date.now() });
+        pending.set(pk, list.slice(-50));
+      });
+      rooms.set(key, room);
+    }
     const conn = {
       ...peer,
       send: (s: string) => ws.readyState === ws.OPEN && ws.send(s),
       close: (c?: number, r?: string) => ws.close(c, r),
     };
-    room.join(conn);
+    if (room.join(conn) && key.startsWith('pair:')) {
+      const pk = `${key}:${conn.id}`;
+      const list = pending.get(pk);
+      if (list?.length) {
+        pending.delete(pk);
+        for (const m of list) conn.send(JSON.stringify({ t: 'signal', from: m.from, fromName: m.fromName, data: m.data }));
+      }
+    }
     ws.on('message', (d) => room!.message(conn, d.toString()));
     ws.on('close', () => {
       room!.leave(conn);

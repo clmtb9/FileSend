@@ -13,7 +13,10 @@ const info = (c: Conn) => ({ id: c.id, name: c.name, kind: c.kind });
 
 export class Room {
   conns = new Map<string, Conn>();
-  constructor(private max = Infinity) {}
+  constructor(
+    private max = Infinity,
+    private onUndelivered?: (to: string, from: Conn, data: unknown) => void,
+  ) {}
 
   join(c: Conn): boolean {
     const old = this.conns.get(c.id);
@@ -40,7 +43,9 @@ export class Room {
       return;
     }
     if (m && typeof m.to === 'string' && m.data !== undefined) {
-      this.conns.get(m.to)?.send(JSON.stringify({ t: 'signal', from: from.id, data: m.data }));
+      const target = this.conns.get(m.to);
+      if (target) target.send(JSON.stringify({ t: 'signal', from: from.id, data: m.data }));
+      else this.onUndelivered?.(m.to, from, m.data);
     }
   }
 

@@ -78,6 +78,11 @@ export const removeInbox = (id: string) => {
   write('fs.inbox', getInbox().filter((x) => x.id !== id));
   write('fs.history', getHistory().map((h) => (h.r2Id === id ? { ...h, url: undefined } : h)));
 };
+export const clearInbox = () => {
+  const ids = new Set(getInbox().map((x) => x.id));
+  write('fs.inbox', []);
+  write('fs.history', getHistory().map((h) => (h.r2Id && ids.has(h.r2Id) ? { ...h, url: undefined } : h)));
+};
 export const markInboxDownloaded = (id: string) =>
   write('fs.inbox', getInbox().map((x) => (x.id === id ? { ...x, downloaded: true } : x)));
 

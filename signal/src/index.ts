@@ -80,7 +80,8 @@ async function handleR2(req: Request, bucket: R2Bucket | undefined, url: URL): P
     obj.writeHttpMetadata(headers);
     if (!headers.has('content-type')) headers.set('content-type', 'application/octet-stream');
     const name = obj.customMetadata?.name || 'fichier';
-    headers.set('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
+    const disp = url.searchParams.get('inline') === '1' ? 'inline' : 'attachment';
+    headers.set('content-disposition', `${disp}; filename*=UTF-8''${encodeURIComponent(name)}`);
     headers.set('accept-ranges', 'bytes');
     headers.set('etag', obj.httpEtag);
     if (hasRange && obj.range && 'offset' in obj.range && 'length' in obj.range) {
@@ -156,15 +157,56 @@ export default {
   },
 };
 
+interface QueuedMsg {
+  from: string;
+  fromName: string;
+  data: unknown;
+  at: number;
+}
+
 export class RoomDO {
   private room?: Room;
+  private storeQ: Promise<void> = Promise.resolve();
+
+  constructor(private state: DurableObjectState) {}
+
+  private enqueue(key: string, to: string, msg: QueuedMsg) {
+    if (!key.startsWith('pair:')) return;
+    this.storeQ = this.storeQ
+      .then(async () => {
+        const k = 'pending:' + to;
+        const now = Date.now();
+        const prev = ((await this.state.storage.get<QueuedMsg[]>(k)) || []).filter((x) => now - x.at < 24 * 3600_000);
+        await this.state.storage.put(k, [...prev, msg].slice(-50));
+      })
+      .catch(() => {});
+  }
+
+  private flush(to: string, send: (s: string) => void) {
+    this.storeQ = this.storeQ
+      .then(async () => {
+        const k = 'pending:' + to;
+        const list = await this.state.storage.get<QueuedMsg[]>(k);
+        if (!list?.length) return;
+        await this.state.storage.delete(k);
+        const now = Date.now();
+        for (const m of list) {
+          if (now - m.at < 24 * 3600_000) {
+            send(JSON.stringify({ t: 'signal', from: m.from, fromName: m.fromName, data: m.data }));
+          }
+        }
+      })
+      .catch(() => {});
+  }
 
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const key = req.headers.get('X-Room-Key') || '';
     const peer = sanitizePeer(url.searchParams);
     if (!peer) return new Response('Bad request', { status: 400 });
-    this.room ??= new Room(roomMax(key));
+    this.room ??= new Room(roomMax(key), (to, from, data: any) => {
+      if (data?.t === 'r2-file') this.enqueue(key, to, { from: from.id, fromName: from.name, data, at: Date.now() });
+    });
     const room = this.room;
 
     const { 0: client, 1: server } = new WebSocketPair();
@@ -182,7 +224,7 @@ export class RoomDO {
         } catch {}
       },
     };
-    room.join(conn);
+    if (room.join(conn) && key.startsWith('pair:')) this.flush(conn.id, conn.send);
     server.addEventListener('message', (e) => {
       if (typeof e.data === 'string') room.message(conn, e.data);
     });

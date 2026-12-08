@@ -6,7 +6,7 @@ export interface PeerInfo {
 
 export interface RoomHandlers {
   onPeers(): void;
-  onSignal(from: string, data: any): void;
+  onSignal(from: string, data: any, fromName?: string): void;
   onStatus?(open: boolean): void;
 }
 
@@ -54,7 +54,7 @@ export class RoomConn {
         this.peers.delete(m.id);
         this.h.onPeers();
       } else if (m.t === 'signal') {
-        this.h.onSignal(m.from, m.data);
+        this.h.onSignal(m.from, m.data, m.fromName);
       }
     };
     ws.onclose = (e) => {

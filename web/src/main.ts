@@ -1,6 +1,6 @@
 import './style.css';
 import QRCode from 'qrcode';
-import { addHistory, addInbox, addPair, clearHistory, getHistory, getInbox, getPairs, getSettings, markInboxDownloaded, me, removeInbox, removePair, setName, setSettings, type Pair } from './state';
+import { addHistory, addInbox, addPair, clearHistory, clearInbox, getHistory, getInbox, getPairs, getSettings, markInboxDownloaded, me, removeInbox, removePair, setName, setSettings, type InboxItem, type Pair } from './state';
 import { deleteFromR2, preparePackage, uploadToR2 } from './r2';
 import { RoomConn, type PeerInfo } from './signaling';
 import { PeerManager, type Transfer } from './peers';
@@ -39,8 +39,12 @@ function devices(): Device[] {
 
 const nameOf = (id: string) => devices().find((d) => d.id === id)?.name ?? 'Appareil';
 
-function sendSignal(to: string, data: unknown): boolean {
+function sendSignal(to: string, data: unknown, allowOffline = false): boolean {
   for (const r of rooms.values()) if (r.peers.has(to) && r.send(to, data)) return true;
+  if (allowOffline) {
+    const pair = getPairs().find((p) => p.peerId === to);
+    if (pair) return !!rooms.get('pair:' + pair.pairId)?.send(to, data);
+  }
   return false;
 }
 
@@ -50,16 +54,17 @@ function connectRoom(key: string) {
     key,
     new RoomConn(key, me, {
       onPeers: renderDevices,
-      onSignal: (from, data) => {
+      onSignal: (from, data, fromName) => {
         if (data?.t === 'r2-file' && typeof data.id === 'string' && typeof data.url === 'string') {
           const name = String(data.name || 'fichier').slice(0, 255);
           const size = Number(data.size) || 0;
+          const sender = nameOf(from) !== 'Appareil' ? nameOf(from) : fromName || 'Appareil';
           const s = getSettings();
-          addInbox({ id: data.id, name, size, url: data.url, from: nameOf(from), at: Date.now(), downloaded: s.autoDownload });
-          addHistory({ dir: 'in', peer: nameOf(from), kind: 'file', name, size, url: data.url, r2Id: data.id, status: 'ok' });
+          addInbox({ id: data.id, name, size, url: data.url, from: sender, at: Date.now(), downloaded: s.autoDownload });
+          addHistory({ dir: 'in', peer: sender, kind: 'file', name, size, url: data.url, r2Id: data.id, status: 'ok' });
           renderInbox();
           renderHistory();
-          toast(`${nameOf(from)} vous a envoyé ${name}`);
+          toast(`${sender} vous a envoyé ${name}`);
           if (s.vibrate) navigator.vibrate?.(100);
           if (s.autoDownload) {
             const a = document.createElement('a');
@@ -162,19 +167,83 @@ function renderTransfers() {
     .join('');
 }
 
+const isImg = (n: string) => /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(n);
+const isPdf = (n: string) => /\.pdf$/i.test(n);
+const isTextFile = (n: string) => /\.(txt|md|json|csv|log|xml|html|css|js|ts)$/i.test(n);
+
+function fmtExpiry(at: number) {
+  const rem = at + 24 * 3600_000 - Date.now();
+  if (rem <= 0) return 'expiré';
+  if (rem < 3600_000) return `expire dans ${Math.ceil(rem / 60_000)} min`;
+  return `expire dans ${Math.ceil(rem / 3600_000)} h`;
+}
+
 function renderInbox() {
   const list = getInbox();
   $('#inbox-sec').hidden = !list.length;
   $('#inbox').innerHTML = list
-    .map(
-      (i) => `<div class="item">${dirIcon('in')}<div class="grow">
+    .map((i) => {
+      const prev = isImg(i.name) || isPdf(i.name);
+      const copy = isImg(i.name) || isTextFile(i.name);
+      return `<div class="item">${dirIcon('in')}<div class="grow">
         <div class="name">${esc(i.name)}</div>
-        <small>de ${esc(i.from)} · ${fmtSize(i.size)} · ${new Date(i.at).toLocaleString('fr-FR')}</small>
+        <small>de ${esc(i.from)} · ${fmtSize(i.size)} · ${fmtExpiry(i.at)}</small>
       </div>
+      ${prev ? `<button class="btn alt" data-act="preview-inbox" data-id="${esc(i.id)}">Aperçu</button>` : ''}
+      ${copy ? `<button class="btn alt" data-act="copy-inbox" data-id="${esc(i.id)}">Copier</button>` : ''}
       <a class="btn" data-act="dl-inbox" data-id="${esc(i.id)}" href="${esc(i.url)}" download="${esc(i.name)}">${i.downloaded ? 'Retélécharger' : 'Télécharger'}</a>
-      <button class="btn alt" data-act="del-inbox" data-id="${esc(i.id)}">Supprimer</button></div>`,
-    )
+      <button class="btn alt" data-act="del-inbox" data-id="${esc(i.id)}">Supprimer</button></div>`;
+    })
     .join('');
+}
+
+function previewInbox(item: InboxItem) {
+  const src = `${item.url}?inline=1`;
+  const body = isPdf(item.name)
+    ? `<iframe src="${esc(src)}" style="width:100%;height:70vh;border:0;border-radius:10px;background:#fff"></iframe>`
+    : `<img src="${esc(src)}" alt="${esc(item.name)}" style="max-width:100%;max-height:70vh;object-fit:contain;border-radius:10px" />`;
+  const m = modal(`<h3>${esc(item.name)}</h3>${body}
+    ${isImg(item.name) ? `<button class="btn" data-a="copy">Copier l'image</button>` : ''}
+    <a class="btn alt" href="${esc(item.url)}" download="${esc(item.name)}">Télécharger</a>
+    <button class="btn alt" data-close>Fermer</button>`);
+  m.el.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement).dataset.a === 'copy') void copyInboxFile(item);
+  });
+}
+
+async function copyInboxFile(item: InboxItem) {
+  try {
+    const res = await fetch(`${item.url}?inline=1`);
+    if (!res.ok) throw new Error('Fichier expiré ou introuvable');
+    if (isTextFile(item.name)) {
+      const ok = await copyText(await res.text());
+      return toast(ok ? 'Contenu copié' : 'Copie impossible');
+    }
+    const blob = await res.blob();
+    let png = blob;
+    if (blob.type !== 'image/png') {
+      const url = URL.createObjectURL(blob);
+      try {
+        const img = await new Promise<HTMLImageElement>((r, j) => {
+          const el = new Image();
+          el.onload = () => r(el);
+          el.onerror = j;
+          el.src = url;
+        });
+        const cv = document.createElement('canvas');
+        cv.width = img.naturalWidth;
+        cv.height = img.naturalHeight;
+        cv.getContext('2d')!.drawImage(img, 0, 0);
+        png = await new Promise<Blob>((r, j) => cv.toBlob((b) => (b ? r(b) : j(new Error('Conversion impossible'))), 'image/png'));
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+    toast('Image copiée');
+  } catch (e: any) {
+    toast(e?.message || 'Copie impossible dans ce navigateur');
+  }
 }
 
 function renderHistory() {
@@ -301,7 +370,7 @@ async function sendFilesGuaranteed(peerId: string, items: Item[]) {
       },
       ac.signal,
     );
-    if (!sendSignal(peerId, { t: 'r2-file', id: up.id, name: up.name, size: up.size, url: up.url })) {
+    if (!sendSignal(peerId, { t: 'r2-file', id: up.id, name: up.name, size: up.size, url: up.url }, true)) {
       throw new Error('Appareil destinataire hors ligne');
     }
     t.status = 'done';
@@ -345,7 +414,11 @@ function deviceSheet(id: string) {
            <button class="btn" data-a="folder">📁 Envoyer un dossier</button>
            <button class="btn" data-a="text">✍️ Envoyer du texte / un lien</button>
            <button class="btn" data-a="clip">📋 Envoyer mon presse-papier</button>`
-        : '<p class="muted">Appareil hors ligne : ouvrez FileSend dessus pour l\'atteindre.</p>'
+        : d.paired
+          ? `<p class="muted">Appareil hors ligne : le fichier sera déposé et livré automatiquement dès sa prochaine connexion.</p>
+             <button class="btn" data-a="files">📄 Envoyer des fichiers</button>
+             <button class="btn" data-a="folder">📁 Envoyer un dossier</button>`
+          : '<p class="muted">Appareil hors ligne : ouvrez FileSend dessus pour l\'atteindre.</p>'
     }
     ${d.paired ? '<button class="btn danger" data-a="forget">Oublier cet appareil</button>' : ''}
     <button class="btn alt" data-close>Fermer</button>`);
@@ -630,6 +703,22 @@ document.addEventListener('click', async (e) => {
     case 'dl-inbox':
       markInboxDownloaded(id);
       setTimeout(renderInbox, 200);
+      return;
+    case 'preview-inbox': {
+      const item = getInbox().find((x) => x.id === id);
+      if (item) previewInbox(item);
+      return;
+    }
+    case 'copy-inbox': {
+      const item = getInbox().find((x) => x.id === id);
+      if (item) void copyInboxFile(item);
+      return;
+    }
+    case 'clear-inbox':
+      for (const item of getInbox()) void deleteFromR2(item.id);
+      clearInbox();
+      renderInbox();
+      renderHistory();
       return;
     case 'del-inbox':
       removeInbox(id);
