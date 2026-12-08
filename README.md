@@ -71,6 +71,14 @@ npx --prefix signal wrangler login
 npm run deploy
 ```
 
+### Déploiement automatique via GitHub Actions
+
+Le workflow [.github/workflows/deploy.yml](.github/workflows/deploy.yml) vérifie les types, compile `web/` et déploie sur Cloudflare Workers à chaque push sur `master`/`main` (ou manuellement via *Actions*).
+
+Pour l'activer :
+1. Créez un jeton API Cloudflare avec le modèle **Edit Cloudflare Workers** (inclut les droits Workers Scripts et Durable Objects).
+2. Dans votre dépôt GitHub (**Settings → Secrets and variables → Actions**), ajoutez le secret `CLOUDFLARE_API_TOKEN`.
+
 ## Limites et prérequis techniques
 
 - **STUN seul (pas de serveur TURN) :** les transferts passent directement d'un appareil à l'autre via WebRTC avec des serveurs STUN publics. Si les deux appareils sont derrière des NAT symétriques stricts ou un pare-feu bloquant l'UDP (réseaux d'entreprise, certains réseaux mobiles), la connexion directe peut échouer.

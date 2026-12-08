@@ -1,0 +1,31 @@
+name: Déploiement Cloudflare Workers
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            signal/package-lock.json
+
+      - name: Installer les dépendances
+        run: npm --prefix web ci && npm --prefix signal ci
+
+      - name: Vérifier les types
+        run: npm run typecheck
+
+      - name: Compiler et déployer
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npm run deploy
