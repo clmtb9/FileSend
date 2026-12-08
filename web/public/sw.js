@@ -1,4 +1,4 @@
-const CACHE = 'filesend-v1';
+const CACHE = 'filesend-v2';
 const SHELL = ['/', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
@@ -41,7 +41,7 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(handleShare(req));
     return;
   }
-  if (req.method !== 'GET' || url.origin !== location.origin || url.pathname === '/ws') return;
+  if (req.method !== 'GET' || url.origin !== location.origin || url.pathname === '/ws' || url.pathname === '/turn') return;
 
   if (req.mode === 'navigate') {
     e.respondWith(fetch(req).catch(() => caches.match('/')));
