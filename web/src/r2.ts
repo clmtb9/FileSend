@@ -9,15 +9,18 @@ export interface Packaged {
   type: string;
 }
 
-export async function preparePackage(items: Item[]): Promise<Packaged> {
+export async function preparePackage(items: Item[], signal?: AbortSignal): Promise<Packaged> {
+  if (signal?.aborted) throw new Error('Annulé');
   if (items.length === 1 && !items[0].path.includes('/')) {
     const f = items[0].file;
     return { file: f, name: f.name, type: f.type || 'application/octet-stream' };
   }
   const entries: Record<string, Uint8Array> = {};
   for (const item of items) {
+    if (signal?.aborted) throw new Error('Annulé');
     entries[item.path] = new Uint8Array(await item.file.arrayBuffer());
   }
+  if (signal?.aborted) throw new Error('Annulé');
   const data = await new Promise<Uint8Array>((res, rej) => {
     zip(entries, { level: 0 }, (err, out) => (err ? rej(err) : res(out)));
   });

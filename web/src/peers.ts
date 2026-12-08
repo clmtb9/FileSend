@@ -285,6 +285,7 @@ export class PeerManager {
       this.finish(t, 'failed', e.message);
       return;
     }
+    if ((t.status as string) === 'cancelled') return;
     const o: Outgoing = { t, answer: () => {}, doneWaiters: new Map(), acked: 0, cancelled: false };
     c.outgoing.set(t.id, o);
     try {
@@ -439,6 +440,10 @@ export class PeerManager {
   cancel(t: Transfer) {
     const c = this.conns.get(t.peerId);
     if (t.status !== 'pending' && t.status !== 'active') return;
+    if (t.dir === 'out' && !c?.outgoing.has(t.id)) {
+      this.finish(t, 'cancelled');
+      return;
+    }
     try {
       c?.dc?.send(JSON.stringify({ k: 'cancel', oid: t.id }));
     } catch {}

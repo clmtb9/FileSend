@@ -144,7 +144,7 @@ function renderTransfers() {
         t.dir === 'in' && t.status === 'pending'
           ? `<button class="btn" data-act="accept" data-id="${t.id}">Accepter</button><button class="btn alt" data-act="reject" data-id="${t.id}">Refuser</button>`
           : live
-            ? `<button class="btn alt" data-act="cancel" data-id="${t.id}">Annuler</button>`
+            ? `<button class="btn danger" data-act="cancel" data-id="${t.id}">Stopper</button>`
             : `<button class="link" data-act="dismiss" data-id="${t.id}">✕</button>`;
       return `<div class="item"><span>${t.dir === 'in' ? '⬇️' : '⬆️'}</span><div class="grow">
         <div class="name">${esc(label(t))}</div>
@@ -278,7 +278,7 @@ async function sendFilesGuaranteed(peerId: string, items: Item[]) {
   mgr.transfers.unshift(t);
   renderTransfers();
   try {
-    const pkg = await preparePackage(items);
+    const pkg = await preparePackage(items, ac.signal);
     t.total = pkg.file.size;
     t.files = [{ id: t.id, name: pkg.name, size: pkg.file.size, path: pkg.name }];
     let last = 0;
