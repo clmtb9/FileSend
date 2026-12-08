@@ -269,9 +269,11 @@ function deviceSheet(id: string) {
 
 function textModal(id: string) {
   const m = modal(`<h3>Envoyer du texte</h3><textarea placeholder="Texte ou lien…"></textarea>
+    <p id="tmsg" class="muted"></p>
     <button class="btn alt" data-a="paste">Coller depuis le presse-papier</button>
     <button class="btn" data-a="send">Envoyer</button><button class="btn alt" data-close>Annuler</button>`);
   const ta = m.el.querySelector('textarea')!;
+  const tmsg = m.el.querySelector<HTMLElement>('#tmsg')!;
   ta.focus();
   m.el.addEventListener('click', async (e) => {
     const a = (e.target as HTMLElement).dataset.a;
@@ -280,12 +282,15 @@ function textModal(id: string) {
       const btn = m.el.querySelector<HTMLButtonElement>('[data-a="send"]')!;
       btn.disabled = true;
       btn.textContent = 'Envoi…';
+      tmsg.textContent = '';
       try {
         await mgr.sendText(id, ta.value);
         toast('Texte envoyé');
         m.close();
       } catch (err: any) {
-        toast(err?.message || String(err));
+        const msg = err?.message || String(err);
+        tmsg.textContent = msg;
+        toast(msg);
         btn.disabled = false;
         btn.textContent = 'Envoyer';
       }

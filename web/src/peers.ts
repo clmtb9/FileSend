@@ -80,6 +80,9 @@ class Conn {
   queue: Promise<void> = Promise.resolve();
   waker?: () => void;
   dead = false;
+  gotAnswer = false;
+  localCands = new Set<string>();
+  remoteCands = new Set<string>();
 
   constructor(public peerId: string, initiator: boolean, iceServers: RTCIceServer[]) {
     this.initiator = initiator;
@@ -132,17 +135,20 @@ export class PeerManager {
     } else if (data?.sdp?.type === 'answer') {
       const c = this.conns.get(from);
       if (c && c.pc.signalingState === 'have-local-offer') {
+        c.gotAnswer = true;
         await c.pc.setRemoteDescription(data.sdp);
         await this.flushCands(c);
       }
     } else if (data?.cand) {
       const c = this.conns.get(from);
+      const typ = /\btyp\s+(\w+)/.exec(data.cand.candidate || '')?.[1] || '?';
       if (!c) {
         const list = this.earlyCands.get(from) ?? [];
         list.push(data.cand);
         this.earlyCands.set(from, list);
         return;
       }
+      c.remoteCands.add(typ);
       if (c.remoteSet) c.pc.addIceCandidate(data.cand).catch(() => {});
       else c.pendingCands.push(data.cand);
     }
@@ -161,10 +167,19 @@ export class PeerManager {
       this.earlyCands.delete(peerId);
     }
     this.conns.set(peerId, c);
-    c.pc.onicecandidate = (e) => e.candidate && this.hooks.sendSignal(peerId, { cand: e.candidate.toJSON() });
+    c.pc.onicecandidate = (e) => {
+      if (!e.candidate) return;
+      const cand = e.candidate.toJSON();
+      const typ = /\btyp\s+(\w+)/.exec(cand.candidate || '')?.[1] || '?';
+      c.localCands.add(typ);
+      this.hooks.sendSignal(peerId, { cand });
+    };
     c.pc.onconnectionstatechange = () => {
       const s = c.pc.connectionState;
-      if (s === 'failed' || s === 'closed') this.drop(c, 'Connexion perdue');
+      if (s === 'failed' || s === 'closed') {
+        const diag = `ice:${c.pc.iceConnectionState} ans:${c.gotAnswer ? 1 : 0} L:[${[...c.localCands].join(',')}] R:[${[...c.remoteCands].join(',')}]`;
+        this.drop(c, `Connexion perdue (${diag})`);
+      }
     };
     c.pc.ondatachannel = (e) => this.setupChannel(c, e.channel);
     return c;
