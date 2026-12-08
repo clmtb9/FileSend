@@ -1,4 +1,4 @@
-const CACHE = 'filesend-v4';
+const CACHE = 'filesend-v5';
 const SHELL = ['/', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
