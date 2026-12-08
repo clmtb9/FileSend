@@ -1,6 +1,7 @@
 import './style.css';
 import QRCode from 'qrcode';
-import { addPair, clearHistory, getHistory, getPairs, me, removePair, setName, type Pair } from './state';
+import { addHistory, addInbox, addPair, clearHistory, getHistory, getInbox, getPairs, me, removeInbox, removePair, setName, type Pair } from './state';
+import { deleteFromR2, preparePackage, uploadToR2 } from './r2';
 import { RoomConn, type PeerInfo } from './signaling';
 import { PeerManager, type Transfer } from './peers';
 import { prepareReceiver } from './sink';
@@ -49,7 +50,20 @@ function connectRoom(key: string) {
     key,
     new RoomConn(key, me, {
       onPeers: renderDevices,
-      onSignal: (from, data) => mgr.handleSignal(from, data).catch((e) => console.warn('signal', e)),
+      onSignal: (from, data) => {
+        if (data?.t === 'r2-file' && typeof data.id === 'string' && typeof data.url === 'string') {
+          const name = String(data.name || 'fichier').slice(0, 255);
+          const size = Number(data.size) || 0;
+          addInbox({ id: data.id, name, size, url: data.url, from: nameOf(from), at: Date.now() });
+          addHistory({ dir: 'in', peer: nameOf(from), kind: 'file', name, size, status: 'ok' });
+          renderInbox();
+          renderHistory();
+          toast(`${nameOf(from)} vous a envoyé ${name}`);
+          navigator.vibrate?.(100);
+          return;
+        }
+        mgr.handleSignal(from, data).catch((e) => console.warn('signal', e));
+      },
       onStatus: renderStatus,
     }),
   );
@@ -123,6 +137,21 @@ function renderTransfers() {
         ${t.status === 'active' ? `<progress max="100" value="${pct}"></progress>` : ''}
       </div>${btns}</div>`;
     })
+    .join('');
+}
+
+function renderInbox() {
+  const list = getInbox();
+  $('#inbox-sec').hidden = !list.length;
+  $('#inbox').innerHTML = list
+    .map(
+      (i) => `<div class="item"><span>📦</span><div class="grow">
+        <div class="name">${esc(i.name)}</div>
+        <small>de ${esc(i.from)} · ${fmtSize(i.size)} · ${new Date(i.at).toLocaleString('fr-FR')}</small>
+      </div>
+      <a class="btn" href="${esc(i.url)}" download="${esc(i.name)}">Télécharger</a>
+      <button class="btn alt" data-act="del-inbox" data-id="${esc(i.id)}">Supprimer</button></div>`,
+    )
     .join('');
 }
 
@@ -214,12 +243,73 @@ function pickFiles(folder: boolean, cb: (items: Item[]) => void) {
 
 // ---------- Envoi ----------
 
+const r2Aborts = new Map<string, AbortController>();
+
+async function sendFilesGuaranteed(peerId: string, items: Item[]) {
+  if (!items.length) return;
+  const totalRaw = items.reduce((s, i) => s + i.file.size, 0);
+  const t: Transfer = {
+    id: uid(6),
+    dir: 'out',
+    peerId,
+    peerName: nameOf(peerId),
+    files: items.map((i) => ({ id: uid(5), name: i.file.name, size: i.file.size, path: i.path })),
+    total: totalRaw,
+    done: 0,
+    status: 'active',
+  };
+  const ac = new AbortController();
+  r2Aborts.set(t.id, ac);
+  mgr.transfers.unshift(t);
+  renderTransfers();
+  try {
+    const pkg = await preparePackage(items);
+    t.total = pkg.file.size;
+    t.files = [{ id: t.id, name: pkg.name, size: pkg.file.size, path: pkg.name }];
+    let last = 0;
+    const up = await uploadToR2(
+      pkg,
+      (done) => {
+        t.done = done;
+        const now = performance.now();
+        if (now - last > 80 || done >= t.total) {
+          last = now;
+          renderTransfers();
+        }
+      },
+      ac.signal,
+    );
+    if (!sendSignal(peerId, { t: 'r2-file', id: up.id, name: up.name, size: up.size, url: up.url })) {
+      throw new Error('Appareil destinataire hors ligne');
+    }
+    t.status = 'done';
+    t.done = t.total;
+    addHistory({ dir: 'out', peer: t.peerName, kind: 'file', name: up.name, size: up.size, status: 'ok' });
+    toast('Fichier envoyé');
+  } catch (e: any) {
+    if (e?.message === 'R2_DISABLED') {
+      mgr.transfers = mgr.transfers.filter((x) => x.id !== t.id);
+      r2Aborts.delete(t.id);
+      renderTransfers();
+      return mgr.sendFiles(peerId, items);
+    }
+    t.status = ac.signal.aborted ? 'cancelled' : 'failed';
+    if (t.status === 'failed') t.error = e?.message || String(e);
+    addHistory({ dir: 'out', peer: t.peerName, kind: 'file', name: t.files[0]?.name || 'Fichier', size: t.total, status: t.status === 'cancelled' ? 'cancel' : 'fail' });
+    if (t.error) toast(t.error);
+  } finally {
+    r2Aborts.delete(t.id);
+    renderTransfers();
+    renderHistory();
+  }
+}
+
 function sendShare(id: string) {
   const s = share;
   if (!s) return;
   share = null;
   renderBanner();
-  if (s.items.length) guard(mgr.sendFiles(id, s.items));
+  if (s.items.length) guard(sendFilesGuaranteed(id, s.items));
   if (s.text) guard(mgr.sendText(id, s.text));
 }
 
@@ -241,7 +331,7 @@ function deviceSheet(id: string) {
     const a = (e.target as HTMLElement).closest<HTMLElement>('[data-a]')?.dataset.a;
     if (!a) return;
     if (a === 'files' || a === 'folder') {
-      pickFiles(a === 'folder', (items) => guard(mgr.sendFiles(id, items)));
+      pickFiles(a === 'folder', (items) => guard(sendFilesGuaranteed(id, items)));
       m.close();
     } else if (a === 'text') {
       m.close();
@@ -479,7 +569,16 @@ document.addEventListener('click', async (e) => {
     case 'reject':
       return t && mgr.reject(t);
     case 'cancel':
+      if (r2Aborts.has(id)) {
+        r2Aborts.get(id)!.abort();
+        return;
+      }
       return t && mgr.cancel(t);
+    case 'del-inbox':
+      removeInbox(id);
+      renderInbox();
+      void deleteFromR2(id);
+      return;
     case 'dismiss':
       mgr.transfers = mgr.transfers.filter((x) => x.id !== id);
       return renderTransfers();
@@ -508,7 +607,7 @@ document.addEventListener('drop', async (e) => {
   document.querySelectorAll('.dev.over').forEach((n) => n.classList.remove('over'));
   const id = (e.target as HTMLElement).closest<HTMLElement>('.dev')?.dataset.id;
   if (!id || !e.dataTransfer) return toast('Déposez les fichiers sur un appareil.');
-  guard(fromDrop(e.dataTransfer).then((items) => mgr.sendFiles(id, items)));
+  guard(fromDrop(e.dataTransfer).then((items) => sendFilesGuaranteed(id, items)));
 });
 
 // ---------- Démarrage ----------
@@ -518,6 +617,7 @@ connectRoom('local');
 getPairs().forEach((p) => connectRoom('pair:' + p.pairId));
 renderDevices();
 renderTransfers();
+renderInbox();
 renderHistory();
 
 const params = new URLSearchParams(location.search);

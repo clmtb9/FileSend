@@ -3,8 +3,105 @@ import { Room, roomKey, roomMax, sanitizePeer } from '../../shared/room';
 interface Env {
   ROOM: DurableObjectNamespace;
   ASSETS: Fetcher;
+  BUCKET?: R2Bucket;
   TURN_KEY_ID?: string;
   TURN_API_TOKEN?: string;
+}
+
+const VALID_ID = /^[A-Za-z0-9_-]{16,40}$/;
+
+function randId() {
+  const b = new Uint8Array(18);
+  crypto.getRandomValues(b);
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+}
+
+async function handleR2(req: Request, bucket: R2Bucket | undefined, url: URL): Promise<Response> {
+  if (!bucket) return new Response('R2 non configuré', { status: 503 });
+  const p = url.pathname;
+
+  if (req.method === 'PUT' && p === '/api/r2/put') {
+    const id = randId();
+    const name = (url.searchParams.get('name') || 'fichier').slice(0, 255);
+    const type = req.headers.get('content-type') || 'application/octet-stream';
+    await bucket.put('files/' + id, req.body, { httpMetadata: { contentType: type }, customMetadata: { name } });
+    return Response.json({ id, url: '/api/r2/get/' + id });
+  }
+
+  if (req.method === 'POST' && p === '/api/r2/start') {
+    const body: any = await req.json().catch(() => ({}));
+    const id = randId();
+    const name = String(body.name || 'fichier').slice(0, 255);
+    const type = String(body.type || 'application/octet-stream');
+    const up = await bucket.createMultipartUpload('files/' + id, {
+      httpMetadata: { contentType: type },
+      customMetadata: { name },
+    });
+    return Response.json({ id, uploadId: up.uploadId });
+  }
+
+  if (req.method === 'PUT' && p === '/api/r2/part') {
+    const id = url.searchParams.get('id') || '';
+    const uploadId = url.searchParams.get('uploadId') || '';
+    const part = Number(url.searchParams.get('part'));
+    if (!VALID_ID.test(id) || !uploadId || !Number.isInteger(part) || part < 1 || !req.body) {
+      return new Response('Bad request', { status: 400 });
+    }
+    const up = bucket.resumeMultipartUpload('files/' + id, uploadId);
+    const res = await up.uploadPart(part, req.body);
+    return Response.json({ partNumber: part, etag: res.etag });
+  }
+
+  if (req.method === 'POST' && p === '/api/r2/complete') {
+    const body: any = await req.json().catch(() => ({}));
+    if (!VALID_ID.test(body.id || '') || !body.uploadId || !Array.isArray(body.parts)) {
+      return new Response('Bad request', { status: 400 });
+    }
+    const up = bucket.resumeMultipartUpload('files/' + body.id, body.uploadId);
+    await up.complete(body.parts);
+    return Response.json({ ok: true, url: '/api/r2/get/' + body.id });
+  }
+
+  if (req.method === 'POST' && p === '/api/r2/abort') {
+    const body: any = await req.json().catch(() => ({}));
+    if (VALID_ID.test(body.id || '') && body.uploadId) {
+      await bucket.resumeMultipartUpload('files/' + body.id, body.uploadId).abort().catch(() => {});
+    }
+    return Response.json({ ok: true });
+  }
+
+  if (req.method === 'GET' && p.startsWith('/api/r2/get/')) {
+    const id = p.slice('/api/r2/get/'.length);
+    if (!VALID_ID.test(id)) return new Response('Bad request', { status: 400 });
+    const hasRange = req.headers.has('range');
+    const obj = await bucket.get('files/' + id, hasRange ? { range: req.headers } : undefined);
+    if (!obj) return new Response('Fichier expiré ou introuvable', { status: 404 });
+    const headers = new Headers();
+    obj.writeHttpMetadata(headers);
+    if (!headers.has('content-type')) headers.set('content-type', 'application/octet-stream');
+    const name = obj.customMetadata?.name || 'fichier';
+    headers.set('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
+    headers.set('accept-ranges', 'bytes');
+    headers.set('etag', obj.httpEtag);
+    if (hasRange && obj.range && 'offset' in obj.range && 'length' in obj.range) {
+      const off = obj.range.offset ?? 0;
+      const len = obj.range.length ?? 0;
+      headers.set('content-range', `bytes ${off}-${off + len - 1}/${obj.size}`);
+      headers.set('content-length', String(len));
+      return new Response(obj.body, { status: 206, headers });
+    }
+    headers.set('content-length', String(obj.size));
+    return new Response(obj.body, { status: 200, headers });
+  }
+
+  if (req.method === 'DELETE' && p.startsWith('/api/r2/del/')) {
+    const id = p.slice('/api/r2/del/'.length);
+    if (!VALID_ID.test(id)) return new Response('Bad request', { status: 400 });
+    await bucket.delete('files/' + id);
+    return Response.json({ ok: true });
+  }
+
+  return new Response('Not found', { status: 404 });
 }
 
 const STUN = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
@@ -43,6 +140,9 @@ export default {
     const url = new URL(req.url);
     if (url.pathname === '/turn') {
       return Response.json({ iceServers: await getTurnServers(env) }, { headers: { 'cache-control': 'no-store' } });
+    }
+    if (url.pathname.startsWith('/api/r2/')) {
+      return handleR2(req, env.BUCKET, url);
     }
     if (url.pathname !== '/ws') return env.ASSETS.fetch(req);
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected websocket', { status: 426 });

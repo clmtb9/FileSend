@@ -79,6 +79,15 @@ Pour l'activer :
 1. Créez un jeton API Cloudflare avec le modèle **Edit Cloudflare Workers** (inclut les droits Workers Scripts et Durable Objects).
 2. Dans votre dépôt GitHub (**Settings → Secrets and variables → Actions**), ajoutez le secret `CLOUDFLARE_API_TOKEN`.
 
+### Stockage temporaire Cloudflare R2 (envoi & réception garantis)
+
+Les fichiers et dossiers (empaquetés automatiquement en `.zip`) sont déposés sur un bucket **Cloudflare R2** (`filesend`), puis listés dans la section **Fichiers reçus** du destinataire pour un téléchargement HTTPS natif (qui continue même si l'écran Android s'éteint).
+
+1. Dans Cloudflare (**R2 Object Storage**), activez R2 (offre gratuite : 10 Go/mois) et créez un bucket nommé **`filesend`**.
+2. *(Recommandé)* Dans **filesend → Settings → Object lifecycle rules**, ajoutez une règle pour supprimer automatiquement les objets après **1 jour** (24 h).
+
+*(Sans bucket R2, les transferts basculent automatiquement en WebRTC P2P.)*
+
 ### Relais TURN (Cloudflare TURN)
 
 Par défaut, FileSend utilise uniquement STUN (P2P direct). Pour fiabiliser les transferts derrière des pare-feux stricts, en 4G/5G ou lorsque le réseau local bloque le mDNS :

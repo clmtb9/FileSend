@@ -2,7 +2,9 @@
 // Les appareils d'un même réseau privé sont regroupés dans la salle "lan".
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Room, roomKey, roomMax, sanitizePeer } from '../../shared/room';
@@ -19,8 +21,94 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
 };
 
+const R2_DIR = path.join(os.tmpdir(), 'filesend-r2');
+fs.mkdirSync(R2_DIR, { recursive: true });
+const VALID_ID = /^[A-Za-z0-9_-]{16,40}$/;
+
+async function readBody(req: http.IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  return Buffer.concat(chunks);
+}
+
+async function handleLocalR2(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+  const p = url.pathname;
+  const json = (d: unknown, code = 200) => {
+    res.writeHead(code, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(d));
+  };
+
+  if (req.method === 'PUT' && p === '/api/r2/put') {
+    const id = crypto.randomBytes(18).toString('base64url');
+    const name = (url.searchParams.get('name') || 'fichier').slice(0, 255);
+    fs.writeFileSync(path.join(R2_DIR, id), await readBody(req));
+    fs.writeFileSync(path.join(R2_DIR, id + '.json'), JSON.stringify({ name, type: req.headers['content-type'] || 'application/octet-stream' }));
+    return json({ id, url: '/api/r2/get/' + id });
+  }
+  if (req.method === 'POST' && p === '/api/r2/start') {
+    const b = JSON.parse((await readBody(req)).toString() || '{}');
+    const id = crypto.randomBytes(18).toString('base64url');
+    fs.writeFileSync(path.join(R2_DIR, id + '.part'), '');
+    fs.writeFileSync(path.join(R2_DIR, id + '.json'), JSON.stringify({ name: b.name || 'fichier', type: b.type || 'application/octet-stream' }));
+    return json({ id, uploadId: id });
+  }
+  if (req.method === 'PUT' && p === '/api/r2/part') {
+    const id = url.searchParams.get('id') || '';
+    const part = Number(url.searchParams.get('part'));
+    if (!VALID_ID.test(id)) return json({ error: 'bad' }, 400);
+    fs.appendFileSync(path.join(R2_DIR, id + '.part'), await readBody(req));
+    return json({ partNumber: part, etag: String(part) });
+  }
+  if (req.method === 'POST' && p === '/api/r2/complete') {
+    const b = JSON.parse((await readBody(req)).toString() || '{}');
+    if (!VALID_ID.test(b.id || '')) return json({ error: 'bad' }, 400);
+    fs.renameSync(path.join(R2_DIR, b.id + '.part'), path.join(R2_DIR, b.id));
+    return json({ ok: true, url: '/api/r2/get/' + b.id });
+  }
+  if (req.method === 'POST' && p === '/api/r2/abort') {
+    const b = JSON.parse((await readBody(req)).toString() || '{}');
+    if (VALID_ID.test(b.id || '')) {
+      fs.rmSync(path.join(R2_DIR, b.id + '.part'), { force: true });
+      fs.rmSync(path.join(R2_DIR, b.id + '.json'), { force: true });
+    }
+    return json({ ok: true });
+  }
+  if (req.method === 'GET' && p.startsWith('/api/r2/get/')) {
+    const id = p.slice('/api/r2/get/'.length);
+    const file = path.join(R2_DIR, id);
+    if (!VALID_ID.test(id) || !fs.existsSync(file)) {
+      res.writeHead(404).end('Introuvable');
+      return;
+    }
+    const meta = JSON.parse(fs.readFileSync(file + '.json', 'utf8'));
+    const stat = fs.statSync(file);
+    res.writeHead(200, {
+      'Content-Type': meta.type || 'application/octet-stream',
+      'Content-Length': stat.size,
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
+      'Accept-Ranges': 'bytes',
+    });
+    fs.createReadStream(file).pipe(res);
+    return;
+  }
+  if (req.method === 'DELETE' && p.startsWith('/api/r2/del/')) {
+    const id = p.slice('/api/r2/del/'.length);
+    if (VALID_ID.test(id)) {
+      fs.rmSync(path.join(R2_DIR, id), { force: true });
+      fs.rmSync(path.join(R2_DIR, id + '.json'), { force: true });
+    }
+    return json({ ok: true });
+  }
+  res.writeHead(404).end();
+}
+
 const server = http.createServer((req, res) => {
-  const pathname = decodeURIComponent(new URL(req.url || '/', 'http://x').pathname);
+  const url = new URL(req.url || '/', 'http://x');
+  const pathname = decodeURIComponent(url.pathname);
+  if (pathname.startsWith('/api/r2/')) {
+    void handleLocalR2(req, res, url);
+    return;
+  }
   if (pathname === '/turn') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] }));

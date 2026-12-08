@@ -1,5 +1,14 @@
 import { defaultName, deviceKind, uid } from './util';
 
+export interface InboxItem {
+  id: string;
+  name: string;
+  size: number;
+  url: string;
+  from: string;
+  at: number;
+}
+
 export interface Pair {
   pairId: string;
   peerId: string;
@@ -51,3 +60,9 @@ export function addHistory(h: Omit<HistoryItem, 'id' | 'at'>) {
   write('fs.history', [item, ...getHistory()].slice(0, 100));
 }
 export const clearHistory = () => write('fs.history', []);
+
+export const getInbox = (): InboxItem[] => read<InboxItem[]>('fs.inbox', []);
+export function addInbox(item: InboxItem) {
+  write('fs.inbox', [item, ...getInbox().filter((x) => x.id !== item.id)].slice(0, 50));
+}
+export const removeInbox = (id: string) => write('fs.inbox', getInbox().filter((x) => x.id !== id));
