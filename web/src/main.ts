@@ -65,7 +65,7 @@ function connectRoom(key: string) {
           renderInbox();
           renderHistory();
           toast(`${sender} vous a envoyé ${name}`);
-          if (s.vibrate) navigator.vibrate?.(100);
+          alertReceive('FileSend — Fichier reçu', `${sender} vous a envoyé ${name}`);
           if (s.autoDownload) {
             const a = document.createElement('a');
             a.href = data.url;
@@ -89,11 +89,13 @@ const mgr = new PeerManager(me.id, {
     renderHistory();
   },
   onText(peerId, text) {
-    toast(`Texte reçu de ${nameOf(peerId)}`, { label: 'Copier', fn: () => copyText(text).then((ok) => toast(ok ? 'Copié' : 'Copie impossible')) });
+    const sender = nameOf(peerId);
+    toast(`Texte reçu de ${sender}`, { label: 'Copier', fn: () => copyText(text).then((ok) => toast(ok ? 'Copié' : 'Copie impossible')) });
+    alertReceive('FileSend — Texte reçu', `Message de ${sender}`);
   },
   onOffer(t) {
     const s = getSettings();
-    if (s.vibrate) navigator.vibrate?.(100);
+    alertReceive('FileSend — Transfert entrant', `${t.peerName} souhaite vous envoyer ${label(t)}`);
     if (s.autoAccept) {
       toast(`Réception automatique de ${label(t)} (${t.peerName})`);
       prepareReceiver(t.files, true)
@@ -269,6 +271,43 @@ function renderBanner() {
 }
 
 // ---------- Utilitaires UI ----------
+
+let audioCtx: AudioContext | undefined;
+
+function playBeep() {
+  try {
+    const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!Ctx) return;
+    audioCtx ??= new Ctx();
+    if (audioCtx.state === 'suspended') void audioCtx.resume();
+    const now = audioCtx.currentTime;
+    [660, 880].forEach((freq, i) => {
+      const osc = audioCtx!.createOscillator();
+      const gain = audioCtx!.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.05, now + i * 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.09 + 0.12);
+      osc.connect(gain);
+      gain.connect(audioCtx!.destination);
+      osc.start(now + i * 0.09);
+      osc.stop(now + i * 0.09 + 0.13);
+    });
+  } catch {}
+}
+
+function alertReceive(title: string, body: string) {
+  const s = getSettings();
+  if (s.vibrate) navigator.vibrate?.(100);
+  if (s.sound) playBeep();
+  if (s.notify && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+    const n = new Notification(title, { body, icon: '/icons/icon-192.png' });
+    n.onclick = () => {
+      window.focus();
+      n.close();
+    };
+  }
+}
 
 function toast(msg: string, action?: { label: string; fn: () => void }) {
   const el = document.createElement('div');
@@ -492,14 +531,26 @@ function settingsModal() {
     <label class="opt"><span>Accepter automatiquement les transferts P2P</span><input type="checkbox" id="sauto" ${s.autoAccept ? 'checked' : ''} /></label>
     <label class="opt"><span>Télécharger automatiquement les fichiers reçus</span><input type="checkbox" id="sdl" ${s.autoDownload ? 'checked' : ''} /></label>
     <label class="opt"><span>Vibrer à la réception (mobile)</span><input type="checkbox" id="svib" ${s.vibrate ? 'checked' : ''} /></label>
+    <label class="opt"><span>Son discret à la réception</span><input type="checkbox" id="ssnd" ${s.sound ? 'checked' : ''} /></label>
+    <label class="opt"><span>Notifications système (en arrière-plan)</span><input type="checkbox" id="snote" ${s.notify ? 'checked' : ''} /></label>
     <button class="btn" data-a="save">Enregistrer</button>
     <button class="btn alt" data-close>Fermer</button>`);
-  m.el.addEventListener('click', (e) => {
+  m.el.addEventListener('click', async (e) => {
     if ((e.target as HTMLElement).dataset.a !== 'save') return;
+    let notify = m.el.querySelector<HTMLInputElement>('#snote')!.checked;
+    if (notify && 'Notification' in window && Notification.permission !== 'granted') {
+      const perm = await Notification.requestPermission().catch(() => 'denied');
+      if (perm !== 'granted') {
+        notify = false;
+        toast('Notifications refusées par le navigateur');
+      }
+    }
     setSettings({
       autoAccept: m.el.querySelector<HTMLInputElement>('#sauto')!.checked,
       autoDownload: m.el.querySelector<HTMLInputElement>('#sdl')!.checked,
       vibrate: m.el.querySelector<HTMLInputElement>('#svib')!.checked,
+      sound: m.el.querySelector<HTMLInputElement>('#ssnd')!.checked,
+      notify,
     });
     const newName = m.el.querySelector<HTMLInputElement>('#sname')!.value.trim();
     if (newName && newName !== me.name) {
@@ -670,8 +721,10 @@ document.addEventListener('click', async (e) => {
   const id = el.dataset.id || '';
   const t = mgr.transfers.find((x) => x.id === id);
   switch (el.dataset.act) {
-    case 'device':
-      return share && devices().find((d) => d.id === id)?.online ? sendShare(id) : deviceSheet(id);
+    case 'device': {
+      const dev = devices().find((d) => d.id === id);
+      return share && dev && (dev.online || (dev.paired && !share.text)) ? sendShare(id) : deviceSheet(id);
+    }
     case 'pair':
       return pairModal();
     case 'settings':
@@ -742,7 +795,7 @@ document.addEventListener('click', async (e) => {
   }
 });
 
-// Glisser-déposer de fichiers/dossiers sur un appareil
+// Glisser-déposer global (sur un appareil ou n'importe où sur la page)
 document.addEventListener('dragover', (e) => {
   e.preventDefault();
   document.querySelectorAll('.dev.over').forEach((n) => n.classList.remove('over'));
@@ -752,9 +805,39 @@ document.addEventListener('dragleave', (e) => (e.target as HTMLElement).closest?
 document.addEventListener('drop', async (e) => {
   e.preventDefault();
   document.querySelectorAll('.dev.over').forEach((n) => n.classList.remove('over'));
+  if (!e.dataTransfer) return;
   const id = (e.target as HTMLElement).closest<HTMLElement>('.dev')?.dataset.id;
-  if (!id || !e.dataTransfer) return toast('Déposez les fichiers sur un appareil.');
-  guard(fromDrop(e.dataTransfer).then((items) => sendFilesGuaranteed(id, items)));
+  if (id) {
+    guard(fromDrop(e.dataTransfer).then((items) => sendFilesGuaranteed(id, items)));
+    return;
+  }
+  const items = await fromDrop(e.dataTransfer);
+  if (!items.length) return;
+  share = { items };
+  renderBanner();
+  toast('Choisissez un appareil destinataire');
+});
+
+// Collage global (Ctrl+V d'une image, d'un fichier ou d'un texte)
+document.addEventListener('paste', (e) => {
+  const tag = (e.target as HTMLElement)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  const cd = e.clipboardData;
+  if (!cd) return;
+  if (cd.files.length) {
+    e.preventDefault();
+    share = { items: fromFileList(cd.files) };
+    renderBanner();
+    toast('Choisissez un appareil destinataire');
+    return;
+  }
+  const text = cd.getData('text');
+  if (text.trim()) {
+    e.preventDefault();
+    share = { items: [], text };
+    renderBanner();
+    toast('Choisissez un appareil destinataire');
+  }
 });
 
 // ---------- Démarrage ----------
