@@ -146,7 +146,7 @@ function renderTransfers() {
           : live
             ? `<button class="btn alt" data-act="cancel" data-id="${t.id}">Annuler</button>`
             : `<button class="link" data-act="dismiss" data-id="${t.id}">✕</button>`;
-      return `<div class="item"><span>${t.dir === 'in' ? '📥' : '📤'}</span><div class="grow">
+      return `<div class="item"><span>${t.dir === 'in' ? '⬇️' : '⬆️'}</span><div class="grow">
         <div class="name">${esc(label(t))}</div>
         <small>${t.dir === 'in' ? 'de' : 'vers'} ${esc(t.peerName)} · ${STATUS[t.status]}${t.error ? ' — ' + esc(t.error) : ''}${t.status === 'active' ? ` · ${pct}%` : ''}</small>
         ${t.status === 'active' ? `<progress max="100" value="${pct}"></progress>` : ''}
@@ -176,7 +176,7 @@ function renderHistory() {
     ? h
         .slice(0, 30)
         .map(
-          (i) => `<div class="item"><span>${i.dir === 'in' ? '📥' : '📤'}</span><div class="grow">
+          (i) => `<div class="item"><span>${i.dir === 'in' ? '⬇️' : '⬆️'}</span><div class="grow">
             ${i.text ? `<div class="txt">${esc(i.text)}</div>` : `<div class="name">${esc(i.name)}</div>`}
             <small>${i.dir === 'in' ? 'de' : 'vers'} ${esc(i.peer)} · ${i.kind === 'file' ? fmtSize(i.size) + ' · ' : ''}${new Date(i.at).toLocaleString('fr-FR')}${i.status === 'fail' ? ' · échec' : i.status === 'cancel' ? ' · annulé' : ''}</small>
           </div>${i.text ? `<button class="btn alt" data-act="copy-hist" data-id="${i.id}">Copier</button>` : i.url ? `<a class="btn alt" href="${esc(i.url)}" download="${esc(i.name)}">Retélécharger</a>` : ''}</div>`,
@@ -188,7 +188,7 @@ function renderHistory() {
 function renderBanner() {
   const n = share ? share.items.length + (share.text ? 1 : 0) : 0;
   $('#banner').innerHTML = share
-    ? `<div class="banner"><span>📤 ${n} élément(s) à envoyer — choisissez un appareil</span><button class="btn alt" data-act="cancel-share">Annuler</button></div>`
+    ? `<div class="banner"><span>⬆️ ${n} élément(s) à envoyer — choisissez un appareil</span><button class="btn alt" data-act="cancel-share">Annuler</button></div>`
     : '';
 }
 
