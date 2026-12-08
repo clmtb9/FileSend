@@ -7,6 +7,7 @@ export interface InboxItem {
   url: string;
   from: string;
   at: number;
+  downloaded?: boolean;
 }
 
 export interface Pair {
@@ -23,6 +24,8 @@ export interface HistoryItem {
   name: string;
   size: number;
   text?: string;
+  url?: string;
+  r2Id?: string;
   at: number;
   status: 'ok' | 'fail' | 'cancel';
 }
@@ -65,4 +68,9 @@ export const getInbox = (): InboxItem[] => read<InboxItem[]>('fs.inbox', []);
 export function addInbox(item: InboxItem) {
   write('fs.inbox', [item, ...getInbox().filter((x) => x.id !== item.id)].slice(0, 50));
 }
-export const removeInbox = (id: string) => write('fs.inbox', getInbox().filter((x) => x.id !== id));
+export const removeInbox = (id: string) => {
+  write('fs.inbox', getInbox().filter((x) => x.id !== id));
+  write('fs.history', getHistory().map((h) => (h.r2Id === id ? { ...h, url: undefined } : h)));
+};
+export const markInboxDownloaded = (id: string) =>
+  write('fs.inbox', getInbox().map((x) => (x.id === id ? { ...x, downloaded: true } : x)));

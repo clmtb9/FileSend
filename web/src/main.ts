@@ -1,6 +1,6 @@
 import './style.css';
 import QRCode from 'qrcode';
-import { addHistory, addInbox, addPair, clearHistory, getHistory, getInbox, getPairs, me, removeInbox, removePair, setName, type Pair } from './state';
+import { addHistory, addInbox, addPair, clearHistory, getHistory, getInbox, getPairs, markInboxDownloaded, me, removeInbox, removePair, setName, type Pair } from './state';
 import { deleteFromR2, preparePackage, uploadToR2 } from './r2';
 import { RoomConn, type PeerInfo } from './signaling';
 import { PeerManager, type Transfer } from './peers';
@@ -55,7 +55,7 @@ function connectRoom(key: string) {
           const name = String(data.name || 'fichier').slice(0, 255);
           const size = Number(data.size) || 0;
           addInbox({ id: data.id, name, size, url: data.url, from: nameOf(from), at: Date.now() });
-          addHistory({ dir: 'in', peer: nameOf(from), kind: 'file', name, size, status: 'ok' });
+          addHistory({ dir: 'in', peer: nameOf(from), kind: 'file', name, size, url: data.url, r2Id: data.id, status: 'ok' });
           renderInbox();
           renderHistory();
           toast(`${nameOf(from)} vous a envoyé ${name}`);
@@ -149,7 +149,7 @@ function renderInbox() {
         <div class="name">${esc(i.name)}</div>
         <small>de ${esc(i.from)} · ${fmtSize(i.size)} · ${new Date(i.at).toLocaleString('fr-FR')}</small>
       </div>
-      <a class="btn" href="${esc(i.url)}" download="${esc(i.name)}">Télécharger</a>
+      <a class="btn" data-act="dl-inbox" data-id="${esc(i.id)}" href="${esc(i.url)}" download="${esc(i.name)}">${i.downloaded ? 'Retélécharger' : 'Télécharger'}</a>
       <button class="btn alt" data-act="del-inbox" data-id="${esc(i.id)}">Supprimer</button></div>`,
     )
     .join('');
@@ -164,7 +164,7 @@ function renderHistory() {
           (i) => `<div class="item"><span>${i.dir === 'in' ? '📥' : '📤'}</span><div class="grow">
             ${i.text ? `<div class="txt">${esc(i.text)}</div>` : `<div class="name">${esc(i.name)}</div>`}
             <small>${i.dir === 'in' ? 'de' : 'vers'} ${esc(i.peer)} · ${i.kind === 'file' ? fmtSize(i.size) + ' · ' : ''}${new Date(i.at).toLocaleString('fr-FR')}${i.status === 'fail' ? ' · échec' : i.status === 'cancel' ? ' · annulé' : ''}</small>
-          </div>${i.text ? `<button class="btn alt" data-act="copy-hist" data-id="${i.id}">Copier</button>` : ''}</div>`,
+          </div>${i.text ? `<button class="btn alt" data-act="copy-hist" data-id="${i.id}">Copier</button>` : i.url ? `<a class="btn alt" href="${esc(i.url)}" download="${esc(i.name)}">Retélécharger</a>` : ''}</div>`,
         )
         .join('')
     : '<p class="muted">Rien pour le moment.</p>';
@@ -284,7 +284,7 @@ async function sendFilesGuaranteed(peerId: string, items: Item[]) {
     }
     t.status = 'done';
     t.done = t.total;
-    addHistory({ dir: 'out', peer: t.peerName, kind: 'file', name: up.name, size: up.size, status: 'ok' });
+    addHistory({ dir: 'out', peer: t.peerName, kind: 'file', name: up.name, size: up.size, url: up.url, r2Id: up.id, status: 'ok' });
     toast('Fichier envoyé');
   } catch (e: any) {
     if (e?.message === 'R2_DISABLED') {
@@ -574,9 +574,14 @@ document.addEventListener('click', async (e) => {
         return;
       }
       return t && mgr.cancel(t);
+    case 'dl-inbox':
+      markInboxDownloaded(id);
+      setTimeout(renderInbox, 200);
+      return;
     case 'del-inbox':
       removeInbox(id);
       renderInbox();
+      renderHistory();
       void deleteFromR2(id);
       return;
     case 'dismiss':
