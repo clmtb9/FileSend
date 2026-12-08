@@ -16,6 +16,7 @@ export interface Settings {
   vibrate: boolean;
   sound: boolean;
   notify: boolean;
+  theme: 'auto' | 'dark' | 'light';
 }
 
 export interface Pair {
@@ -88,6 +89,6 @@ export const clearInbox = () => {
 export const markInboxDownloaded = (id: string) =>
   write('fs.inbox', getInbox().map((x) => (x.id === id ? { ...x, downloaded: true } : x)));
 
-const DEFAULT_SETTINGS: Settings = { autoAccept: false, autoDownload: false, vibrate: true, sound: true, notify: false };
+const DEFAULT_SETTINGS: Settings = { autoAccept: false, autoDownload: false, vibrate: true, sound: true, notify: false, theme: 'auto' };
 export const getSettings = (): Settings => ({ ...DEFAULT_SETTINGS, ...read<Partial<Settings>>('fs.settings', {}) });
 export const setSettings = (s: Partial<Settings>) => write('fs.settings', { ...getSettings(), ...s });

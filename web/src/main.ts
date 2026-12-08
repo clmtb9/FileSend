@@ -522,11 +522,27 @@ function textModal(id: string) {
   });
 }
 
+function applyTheme() {
+  const t = getSettings().theme;
+  const root = document.documentElement;
+  if (t === 'auto') root.removeAttribute('data-theme');
+  else root.setAttribute('data-theme', t);
+  const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0e0e10' : '#f6f6f7');
+}
+
 function settingsModal() {
   const s = getSettings();
   const m = modal(`<h3>Réglages</h3>
     <label class="muted">Nom de cet appareil
       <input id="sname" maxlength="40" value="${esc(me.name)}" />
+    </label>
+    <label class="muted">Thème
+      <select id="stheme">
+        <option value="auto" ${s.theme === 'auto' ? 'selected' : ''}>Automatique (système)</option>
+        <option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Sombre</option>
+        <option value="light" ${s.theme === 'light' ? 'selected' : ''}>Clair</option>
+      </select>
     </label>
     <label class="opt"><span>Accepter automatiquement les transferts P2P</span><input type="checkbox" id="sauto" ${s.autoAccept ? 'checked' : ''} /></label>
     <label class="opt"><span>Télécharger automatiquement les fichiers reçus</span><input type="checkbox" id="sdl" ${s.autoDownload ? 'checked' : ''} /></label>
@@ -546,12 +562,14 @@ function settingsModal() {
       }
     }
     setSettings({
+      theme: m.el.querySelector<HTMLSelectElement>('#stheme')!.value as 'auto' | 'dark' | 'light',
       autoAccept: m.el.querySelector<HTMLInputElement>('#sauto')!.checked,
       autoDownload: m.el.querySelector<HTMLInputElement>('#sdl')!.checked,
       vibrate: m.el.querySelector<HTMLInputElement>('#svib')!.checked,
       sound: m.el.querySelector<HTMLInputElement>('#ssnd')!.checked,
       notify,
     });
+    applyTheme();
     const newName = m.el.querySelector<HTMLInputElement>('#sname')!.value.trim();
     if (newName && newName !== me.name) {
       setName(newName);
@@ -842,6 +860,7 @@ document.addEventListener('paste', (e) => {
 
 // ---------- Démarrage ----------
 
+applyTheme();
 $('#me').textContent = `${me.kind === 'phone' ? '📱' : '💻'} ${me.name} ✎`;
 connectRoom('local');
 getPairs().forEach((p) => connectRoom('pair:' + p.pairId));
