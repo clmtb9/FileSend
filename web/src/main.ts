@@ -199,9 +199,16 @@ const guard = (p: Promise<unknown>) => p.catch((e) => toast(e?.message || String
 function pickFiles(folder: boolean, cb: (items: Item[]) => void) {
   const inp = document.createElement('input');
   inp.type = 'file';
+  inp.hidden = true;
   if (folder) (inp as any).webkitdirectory = true;
   else inp.multiple = true;
-  inp.onchange = () => cb(fromFileList(inp.files));
+  const cleanup = () => inp.remove();
+  inp.onchange = () => {
+    cb(fromFileList(inp.files));
+    cleanup();
+  };
+  inp.oncancel = cleanup;
+  document.body.appendChild(inp);
   inp.click();
 }
 
@@ -270,9 +277,18 @@ function textModal(id: string) {
     const a = (e.target as HTMLElement).dataset.a;
     if (a === 'paste') ta.value = await navigator.clipboard.readText().catch(() => (toast('Collage impossible'), ''));
     if (a === 'send' && ta.value.trim()) {
-      guard(mgr.sendText(id, ta.value));
-      toast('Texte envoyé');
-      m.close();
+      const btn = m.el.querySelector<HTMLButtonElement>('[data-a="send"]')!;
+      btn.disabled = true;
+      btn.textContent = 'Envoi…';
+      try {
+        await mgr.sendText(id, ta.value);
+        toast('Texte envoyé');
+        m.close();
+      } catch (err: any) {
+        toast(err?.message || String(err));
+        btn.disabled = false;
+        btn.textContent = 'Envoyer';
+      }
     }
   });
 }
