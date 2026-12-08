@@ -3,11 +3,47 @@ import { Room, roomKey, roomMax, sanitizePeer } from '../../shared/room';
 interface Env {
   ROOM: DurableObjectNamespace;
   ASSETS: Fetcher;
+  TURN_KEY_ID?: string;
+  TURN_API_TOKEN?: string;
+}
+
+const STUN = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+
+async function getTurnServers(env: Env) {
+  if (!env.TURN_KEY_ID || !env.TURN_API_TOKEN) return STUN;
+  try {
+    const res = await fetch(
+      `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.TURN_KEY_ID)}/credentials/generate-ice-servers`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${env.TURN_API_TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ ttl: 3600 }),
+      },
+    );
+    if (!res.ok) return STUN;
+    const data: any = await res.json();
+    const raw = Array.isArray(data?.iceServers) ? data.iceServers : data?.iceServers ? [data.iceServers] : [];
+    const list = raw
+      .map((s: any) => ({
+        ...s,
+        urls: (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u: unknown) => typeof u === 'string' && !/:53(\?|$)/.test(u)),
+      }))
+      .filter((s: any) => s.urls.length > 0);
+    return list.length ? list : STUN;
+  } catch {
+    return STUN;
+  }
 }
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+    if (url.pathname === '/turn') {
+      return Response.json({ iceServers: await getTurnServers(env) }, { headers: { 'cache-control': 'no-store' } });
+    }
     if (url.pathname !== '/ws') return env.ASSETS.fetch(req);
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected websocket', { status: 426 });
 

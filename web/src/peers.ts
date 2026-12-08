@@ -3,9 +3,26 @@ import type { Item } from './files';
 import type { FileMeta, Receiver } from './sink';
 import { uid } from './util';
 
-const ICE: RTCIceServer[] = [
+const STUN: RTCIceServer[] = [
   { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] },
 ];
+let iceCache: { at: number; servers: RTCIceServer[] } | null = null;
+let icePending: Promise<RTCIceServer[]> | null = null;
+
+async function getIce(): Promise<RTCIceServer[]> {
+  if (iceCache && Date.now() - iceCache.at < 30 * 60_000) return iceCache.servers;
+  if (icePending) return icePending;
+  icePending = fetch('/turn')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d: any) => (Array.isArray(d?.iceServers) && d.iceServers.length ? (d.iceServers as RTCIceServer[]) : STUN))
+    .catch(() => STUN)
+    .then((servers) => {
+      iceCache = { at: Date.now(), servers };
+      icePending = null;
+      return servers;
+    });
+  return icePending;
+}
 const CHUNK = 64 * 1024;
 const READ = 1024 * 1024;
 const HIGH = 4 * 1024 * 1024;
@@ -64,9 +81,9 @@ class Conn {
   waker?: () => void;
   dead = false;
 
-  constructor(public peerId: string, initiator: boolean) {
+  constructor(public peerId: string, initiator: boolean, iceServers: RTCIceServer[]) {
     this.initiator = initiator;
-    this.pc = new RTCPeerConnection({ iceServers: ICE });
+    this.pc = new RTCPeerConnection({ iceServers });
     this.ready = new Promise((res, rej) => {
       this.resolveReady = res;
       this.rejectReady = rej;
@@ -84,11 +101,14 @@ type DataChannel = RTCDataChannel;
 export class PeerManager {
   transfers: Transfer[] = [];
   private conns = new Map<string, Conn>();
+  private earlyCands = new Map<string, RTCIceCandidateInit[]>();
 
   constructor(
     private myId: string,
     private hooks: Hooks,
-  ) {}
+  ) {
+    void getIce();
+  }
 
   // ---------- Signalisation WebRTC ----------
 
@@ -103,7 +123,8 @@ export class PeerManager {
         this.drop(c, 'Connexion remplacée');
         c = undefined;
       }
-      c = this.create(from, false);
+      const ice = await getIce();
+      c = this.create(from, false, ice);
       await c.pc.setRemoteDescription(data.sdp);
       await this.flushCands(c);
       await c.pc.setLocalDescription(await c.pc.createAnswer());
@@ -116,7 +137,12 @@ export class PeerManager {
       }
     } else if (data?.cand) {
       const c = this.conns.get(from);
-      if (!c) return;
+      if (!c) {
+        const list = this.earlyCands.get(from) ?? [];
+        list.push(data.cand);
+        this.earlyCands.set(from, list);
+        return;
+      }
       if (c.remoteSet) c.pc.addIceCandidate(data.cand).catch(() => {});
       else c.pendingCands.push(data.cand);
     }
@@ -127,13 +153,18 @@ export class PeerManager {
     for (const cand of c.pendingCands.splice(0)) await c.pc.addIceCandidate(cand).catch(() => {});
   }
 
-  private create(peerId: string, initiator: boolean): Conn {
-    const c = new Conn(peerId, initiator);
+  private create(peerId: string, initiator: boolean, iceServers: RTCIceServer[]): Conn {
+    const c = new Conn(peerId, initiator, iceServers);
+    const early = this.earlyCands.get(peerId);
+    if (early) {
+      c.pendingCands.push(...early);
+      this.earlyCands.delete(peerId);
+    }
     this.conns.set(peerId, c);
     c.pc.onicecandidate = (e) => e.candidate && this.hooks.sendSignal(peerId, { cand: e.candidate.toJSON() });
     c.pc.onconnectionstatechange = () => {
       const s = c.pc.connectionState;
-      if (s === 'failed' || s === 'closed' || s === 'disconnected') this.drop(c, 'Connexion perdue');
+      if (s === 'failed' || s === 'closed') this.drop(c, 'Connexion perdue');
     };
     c.pc.ondatachannel = (e) => this.setupChannel(c, e.channel);
     return c;
@@ -188,7 +219,8 @@ export class PeerManager {
       c = undefined;
     }
     if (!c) {
-      c = this.create(peerId, true);
+      const ice = await getIce();
+      c = this.create(peerId, true, ice);
       this.setupChannel(c, c.pc.createDataChannel('d'));
       await c.pc.setLocalDescription(await c.pc.createOffer());
       if (!this.hooks.sendSignal(peerId, { sdp: c.pc.localDescription })) {

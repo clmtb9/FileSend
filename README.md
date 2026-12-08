@@ -79,8 +79,19 @@ Pour l'activer :
 1. Créez un jeton API Cloudflare avec le modèle **Edit Cloudflare Workers** (inclut les droits Workers Scripts et Durable Objects).
 2. Dans votre dépôt GitHub (**Settings → Secrets and variables → Actions**), ajoutez le secret `CLOUDFLARE_API_TOKEN`.
 
+### Relais TURN (Cloudflare TURN)
+
+Par défaut, FileSend utilise uniquement STUN (P2P direct). Pour fiabiliser les transferts derrière des pare-feux stricts, en 4G/5G ou lorsque le réseau local bloque le mDNS :
+
+1. Dans le tableau de bord Cloudflare, ouvrez **Calls** (ou **Realtime**) → **TURN** et créez une clé TURN.
+2. Dans les paramètres du Worker `filesend` (**Settings → Variables and Secrets**), ajoutez :
+   - `TURN_KEY_ID` (l'identifiant de la clé TURN)
+   - `TURN_API_TOKEN` (en tant que **Secret**)
+
+Le Worker exposera automatiquement des identifiants TURN éphémères via `/turn` (inclus jusqu'à 1 To/mois dans l'offre gratuite Cloudflare).
+
 ## Limites et prérequis techniques
 
-- **STUN seul (pas de serveur TURN) :** les transferts passent directement d'un appareil à l'autre via WebRTC avec des serveurs STUN publics. Si les deux appareils sont derrière des NAT symétriques stricts ou un pare-feu bloquant l'UDP (réseaux d'entreprise, certains réseaux mobiles), la connexion directe peut échouer.
+- **STUN / TURN :** sans clé `TURN_KEY_ID` / `TURN_API_TOKEN`, les transferts passent uniquement en P2P direct (STUN). Avec Cloudflare TURN configuré, le relais prend le relais automatiquement si la connexion directe échoue.
 - **HTTPS obligatoire hors `localhost` :** les navigateurs exigent un contexte sécurisé (`https://` ou `http://localhost`) pour activer le **Service Worker**, l'installation de la **PWA**, le **Share Target** Android et l'accès à l'API **Presse-papier**. Un accès en HTTP sur une IP locale (`http://192.168.x.x:8787`) ne permettra pas ces fonctionnalités.
 - **Presse-papier :** l'envoi du presse-papier est déclenché manuellement par l'utilisateur en raison des restrictions de sécurité des navigateurs.

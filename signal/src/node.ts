@@ -21,6 +21,11 @@ const MIME: Record<string, string> = {
 
 const server = http.createServer((req, res) => {
   const pathname = decodeURIComponent(new URL(req.url || '/', 'http://x').pathname);
+  if (pathname === '/turn') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] }));
+    return;
+  }
   let file = path.join(DIST, pathname);
   if (!file.startsWith(DIST)) {
     res.writeHead(403).end();
