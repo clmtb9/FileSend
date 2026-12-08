@@ -22,7 +22,8 @@ export const cleanPath = (p: string): string[] =>
 
 // À appeler depuis un geste utilisateur (les sélecteurs de fichiers l'exigent).
 // Écrit directement sur disque quand l'API File System Access existe (PC), sinon en mémoire.
-export async function prepareReceiver(files: FileMeta[]): Promise<Receiver> {
+export async function prepareReceiver(files: FileMeta[], auto = false): Promise<Receiver> {
+  if (auto) return memoryReceiver();
   const single = files.length === 1 && !files[0].path.includes('/');
   if (single && w.showSaveFilePicker) {
     const handle = await w.showSaveFilePicker({ suggestedName: cleanPath(files[0].name).join('_') || 'fichier' });

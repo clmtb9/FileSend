@@ -10,6 +10,12 @@ export interface InboxItem {
   downloaded?: boolean;
 }
 
+export interface Settings {
+  autoAccept: boolean;
+  autoDownload: boolean;
+  vibrate: boolean;
+}
+
 export interface Pair {
   pairId: string;
   peerId: string;
@@ -74,3 +80,7 @@ export const removeInbox = (id: string) => {
 };
 export const markInboxDownloaded = (id: string) =>
   write('fs.inbox', getInbox().map((x) => (x.id === id ? { ...x, downloaded: true } : x)));
+
+const DEFAULT_SETTINGS: Settings = { autoAccept: false, autoDownload: false, vibrate: true };
+export const getSettings = (): Settings => ({ ...DEFAULT_SETTINGS, ...read<Partial<Settings>>('fs.settings', {}) });
+export const setSettings = (s: Partial<Settings>) => write('fs.settings', { ...getSettings(), ...s });

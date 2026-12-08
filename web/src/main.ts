@@ -1,6 +1,6 @@
 import './style.css';
 import QRCode from 'qrcode';
-import { addHistory, addInbox, addPair, clearHistory, getHistory, getInbox, getPairs, markInboxDownloaded, me, removeInbox, removePair, setName, type Pair } from './state';
+import { addHistory, addInbox, addPair, clearHistory, getHistory, getInbox, getPairs, getSettings, markInboxDownloaded, me, removeInbox, removePair, setName, setSettings, type Pair } from './state';
 import { deleteFromR2, preparePackage, uploadToR2 } from './r2';
 import { RoomConn, type PeerInfo } from './signaling';
 import { PeerManager, type Transfer } from './peers';
@@ -54,12 +54,19 @@ function connectRoom(key: string) {
         if (data?.t === 'r2-file' && typeof data.id === 'string' && typeof data.url === 'string') {
           const name = String(data.name || 'fichier').slice(0, 255);
           const size = Number(data.size) || 0;
-          addInbox({ id: data.id, name, size, url: data.url, from: nameOf(from), at: Date.now() });
+          const s = getSettings();
+          addInbox({ id: data.id, name, size, url: data.url, from: nameOf(from), at: Date.now(), downloaded: s.autoDownload });
           addHistory({ dir: 'in', peer: nameOf(from), kind: 'file', name, size, url: data.url, r2Id: data.id, status: 'ok' });
           renderInbox();
           renderHistory();
           toast(`${nameOf(from)} vous a envoyé ${name}`);
-          navigator.vibrate?.(100);
+          if (s.vibrate) navigator.vibrate?.(100);
+          if (s.autoDownload) {
+            const a = document.createElement('a');
+            a.href = data.url;
+            a.download = name;
+            a.click();
+          }
           return;
         }
         mgr.handleSignal(from, data).catch((e) => console.warn('signal', e));
@@ -80,8 +87,16 @@ const mgr = new PeerManager(me.id, {
     toast(`Texte reçu de ${nameOf(peerId)}`, { label: 'Copier', fn: () => copyText(text).then((ok) => toast(ok ? 'Copié' : 'Copie impossible')) });
   },
   onOffer(t) {
+    const s = getSettings();
+    if (s.vibrate) navigator.vibrate?.(100);
+    if (s.autoAccept) {
+      toast(`Réception automatique de ${label(t)} (${t.peerName})`);
+      prepareReceiver(t.files, true)
+        .then((rec) => mgr.accept(t, rec))
+        .catch(() => mgr.reject(t));
+      return;
+    }
     toast(`${t.peerName} souhaite vous envoyer ${label(t)}`);
-    navigator.vibrate?.(100);
   },
 });
 
@@ -388,6 +403,35 @@ function textModal(id: string) {
   });
 }
 
+function settingsModal() {
+  const s = getSettings();
+  const m = modal(`<h3>Réglages</h3>
+    <label class="muted">Nom de cet appareil
+      <input id="sname" maxlength="40" value="${esc(me.name)}" />
+    </label>
+    <label class="opt"><span>Accepter automatiquement les transferts P2P</span><input type="checkbox" id="sauto" ${s.autoAccept ? 'checked' : ''} /></label>
+    <label class="opt"><span>Télécharger automatiquement les fichiers reçus</span><input type="checkbox" id="sdl" ${s.autoDownload ? 'checked' : ''} /></label>
+    <label class="opt"><span>Vibrer à la réception (mobile)</span><input type="checkbox" id="svib" ${s.vibrate ? 'checked' : ''} /></label>
+    <button class="btn" data-a="save">Enregistrer</button>
+    <button class="btn alt" data-close>Fermer</button>`);
+  m.el.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement).dataset.a !== 'save') return;
+    setSettings({
+      autoAccept: m.el.querySelector<HTMLInputElement>('#sauto')!.checked,
+      autoDownload: m.el.querySelector<HTMLInputElement>('#sdl')!.checked,
+      vibrate: m.el.querySelector<HTMLInputElement>('#svib')!.checked,
+    });
+    const newName = m.el.querySelector<HTMLInputElement>('#sname')!.value.trim();
+    if (newName && newName !== me.name) {
+      setName(newName);
+      location.reload();
+      return;
+    }
+    toast('Réglages enregistrés');
+    m.close();
+  });
+}
+
 // ---------- Couplage ----------
 
 function connectPair(p: Pair) {
@@ -550,6 +594,8 @@ document.addEventListener('click', async (e) => {
       return share && devices().find((d) => d.id === id)?.online ? sendShare(id) : deviceSheet(id);
     case 'pair':
       return pairModal();
+    case 'settings':
+      return settingsModal();
     case 'rename': {
       const n = prompt('Nom de cet appareil :', me.name);
       if (n?.trim()) {
