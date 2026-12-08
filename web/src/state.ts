@@ -1,0 +1,53 @@
+import { defaultName, deviceKind, uid } from './util';
+
+export interface Pair {
+  pairId: string;
+  peerId: string;
+  name: string;
+}
+
+export interface HistoryItem {
+  id: string;
+  dir: 'in' | 'out';
+  peer: string;
+  kind: 'file' | 'text';
+  name: string;
+  size: number;
+  text?: string;
+  at: number;
+  status: 'ok' | 'fail' | 'cancel';
+}
+
+const read = <T>(k: string, d: T): T => {
+  try {
+    return JSON.parse(localStorage.getItem(k) || '') as T;
+  } catch {
+    return d;
+  }
+};
+const write = (k: string, v: unknown) => localStorage.setItem(k, JSON.stringify(v));
+
+let id = localStorage.getItem('fs.id');
+if (!id) localStorage.setItem('fs.id', (id = uid(12)));
+
+export const me = {
+  id,
+  name: localStorage.getItem('fs.name') || defaultName(),
+  kind: deviceKind(),
+};
+
+export const setName = (n: string) => localStorage.setItem('fs.name', n.trim().slice(0, 40));
+
+export const getPairs = (): Pair[] => read<Pair[]>('fs.pairs', []);
+export function addPair(p: Pair) {
+  write('fs.pairs', [...getPairs().filter((x) => x.pairId !== p.pairId && x.peerId !== p.peerId), p]);
+}
+export const removePair = (pairId: string) => write('fs.pairs', getPairs().filter((p) => p.pairId !== pairId));
+
+export const getHistory = (): HistoryItem[] => read<HistoryItem[]>('fs.history', []);
+export function addHistory(h: Omit<HistoryItem, 'id' | 'at'>) {
+  const item: HistoryItem = { ...h, id: uid(6), at: Date.now() };
+  if (item.text) item.text = item.text.slice(0, 5000);
+  write('fs.history', [item, ...getHistory()].slice(0, 100));
+}
+export const clearHistory = () => write('fs.history', []);

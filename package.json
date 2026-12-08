@@ -1,0 +1,14 @@
+{
+  "name": "filesend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "npm --prefix web install && npm --prefix signal install",
+    "dev:web": "npm --prefix web run dev",
+    "dev:signal": "npm --prefix signal run start",
+    "build": "npm --prefix web run build",
+    "start": "npm run build && npm --prefix signal run start",
+    "typecheck": "npm --prefix web run typecheck && npm --prefix signal run typecheck",
+    "deploy": "npm run build && npm --prefix signal run deploy"
+  }
+}

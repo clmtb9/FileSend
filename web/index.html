@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f172a" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+    <title>FileSend</title>
+  </head>
+  <body>
+    <header>
+      <h1>FileSend</h1>
+      <div class="me">
+        <span id="status" class="dot"></span>
+        <button id="me" class="link" data-act="rename"></button>
+      </div>
+    </header>
+    <main>
+      <div id="banner"></div>
+      <section>
+        <div class="row">
+          <h2>Appareils</h2>
+          <button class="primary" data-act="pair">＋ Coupler un appareil</button>
+        </div>
+        <div id="devices" class="grid"></div>
+      </section>
+      <section id="transfers-sec" hidden>
+        <h2>Transferts</h2>
+        <div id="transfers"></div>
+      </section>
+      <section>
+        <div class="row">
+          <h2>Historique</h2>
+          <button class="link" data-act="clear-history">Effacer</button>
+        </div>
+        <div id="history"></div>
+      </section>
+    </main>
+    <div id="toasts"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
