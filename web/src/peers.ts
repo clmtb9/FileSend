@@ -6,20 +6,28 @@ import { uid } from './util';
 const STUN: RTCIceServer[] = [
   { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] },
 ];
-let iceCache: { at: number; servers: RTCIceServer[] } | null = null;
+const hasTurn = (servers: RTCIceServer[]) =>
+  servers.some((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]).some((u) => /^turns?:/i.test(u)));
+
+let iceCache: { expires: number; servers: RTCIceServer[] } | null = null;
 let icePending: Promise<RTCIceServer[]> | null = null;
 
 async function getIce(): Promise<RTCIceServer[]> {
-  if (iceCache && Date.now() - iceCache.at < 30 * 60_000) return iceCache.servers;
+  if (iceCache && Date.now() < iceCache.expires) return iceCache.servers;
   if (icePending) return icePending;
   icePending = fetch('/turn')
     .then((r) => (r.ok ? r.json() : null))
-    .then((d: any) => (Array.isArray(d?.iceServers) && d.iceServers.length ? (d.iceServers as RTCIceServer[]) : STUN))
+    .then((d: any) => {
+      if (Array.isArray(d?.iceServers) && d.iceServers.length) {
+        const servers = d.iceServers as RTCIceServer[];
+        iceCache = { expires: Date.now() + (hasTurn(servers) ? 30 * 60_000 : 60_000), servers };
+        return servers;
+      }
+      return STUN;
+    })
     .catch(() => STUN)
-    .then((servers) => {
-      iceCache = { at: Date.now(), servers };
+    .finally(() => {
       icePending = null;
-      return servers;
     });
   return icePending;
 }
@@ -159,10 +167,18 @@ export class PeerManager {
     for (const cand of c.pendingCands.splice(0)) await c.pc.addIceCandidate(cand).catch(() => {});
   }
 
+  private diag(c: Conn): string {
+    return `ice:${c.pc.iceConnectionState} ans:${c.gotAnswer ? 1 : 0} L:[${[...c.localCands].join(',')}] R:[${[...c.remoteCands].join(',')}]`;
+  }
+
   private create(peerId: string, initiator: boolean, iceServers: RTCIceServer[]): Conn {
     const c = new Conn(peerId, initiator, iceServers);
     const early = this.earlyCands.get(peerId);
     if (early) {
+      for (const cand of early) {
+        const typ = /\btyp\s+(\w+)/.exec(cand.candidate || '')?.[1] || '?';
+        c.remoteCands.add(typ);
+      }
       c.pendingCands.push(...early);
       this.earlyCands.delete(peerId);
     }
@@ -177,8 +193,7 @@ export class PeerManager {
     c.pc.onconnectionstatechange = () => {
       const s = c.pc.connectionState;
       if (s === 'failed' || s === 'closed') {
-        const diag = `ice:${c.pc.iceConnectionState} ans:${c.gotAnswer ? 1 : 0} L:[${[...c.localCands].join(',')}] R:[${[...c.remoteCands].join(',')}]`;
-        this.drop(c, `Connexion perdue (${diag})`);
+        this.drop(c, `Connexion perdue (${this.diag(c)})`);
       }
     };
     c.pc.ondatachannel = (e) => this.setupChannel(c, e.channel);
@@ -243,7 +258,7 @@ export class PeerManager {
       }
     }
     const timer = setTimeout(
-      () => this.drop(c!, 'Connexion impossible (réseaux différents ou pare-feu strict ?)'),
+      () => this.drop(c!, `Connexion impossible — réseaux différents ou pare-feu strict ? (${this.diag(c!)})`),
       CONNECT_TIMEOUT,
     );
     try {

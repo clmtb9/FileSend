@@ -177,7 +177,9 @@ export class RoomDO {
         const k = 'pending:' + to;
         const now = Date.now();
         const prev = ((await this.state.storage.get<QueuedMsg[]>(k)) || []).filter((x) => now - x.at < 24 * 3600_000);
-        await this.state.storage.put(k, [...prev, msg].slice(-50));
+        const next = [...prev, msg].slice(-50);
+        while (next.length > 1 && JSON.stringify(next).length > 512_000) next.shift();
+        await this.state.storage.put(k, next);
       })
       .catch(() => {});
   }
@@ -205,7 +207,7 @@ export class RoomDO {
     const peer = sanitizePeer(url.searchParams);
     if (!peer) return new Response('Bad request', { status: 400 });
     this.room ??= new Room(roomMax(key), (to, from, data: any) => {
-      if (data?.t === 'r2-file') this.enqueue(key, to, { from: from.id, fromName: from.name, data, at: Date.now() });
+      if (data?.t === 'r2-file' || data?.t === 'text') this.enqueue(key, to, { from: from.id, fromName: from.name, data, at: Date.now() });
     });
     const room = this.room;
 

@@ -11,14 +11,28 @@ export interface Conn {
 
 const info = (c: Conn) => ({ id: c.id, name: c.name, kind: c.kind });
 
+const MAX_MSG = 131_072;
+const STALE_MS = 90_000;
+
 export class Room {
   conns = new Map<string, Conn>();
+  private seen = new WeakMap<Conn, number>();
   constructor(
     private max = Infinity,
     private onUndelivered?: (to: string, from: Conn, data: unknown) => void,
   ) {}
 
+  private prune(now = Date.now()) {
+    for (const c of [...this.conns.values()]) {
+      if (now - (this.seen.get(c) ?? 0) > STALE_MS) {
+        this.leave(c);
+        c.close(4002, 'timeout');
+      }
+    }
+  }
+
   join(c: Conn): boolean {
+    this.prune();
     const old = this.conns.get(c.id);
     if (old) {
       this.conns.delete(c.id);
@@ -31,20 +45,33 @@ export class Room {
     c.send(JSON.stringify({ t: 'hello', peers: [...this.conns.values()].map(info) }));
     this.broadcast({ t: 'join', peer: info(c) });
     this.conns.set(c.id, c);
+    this.seen.set(c, Date.now());
     return true;
   }
 
   message(from: Conn, raw: string) {
-    if (raw.length > 65536) return;
+    const now = Date.now();
+    this.seen.set(from, now);
+    if (raw.length > MAX_MSG) return;
     let m: any;
     try {
       m = JSON.parse(raw);
     } catch {
       return;
     }
+    if (m && m.t === 'ping') {
+      this.prune(now);
+      from.send('{"t":"pong"}');
+      return;
+    }
     if (m && typeof m.to === 'string' && m.data !== undefined) {
-      const target = this.conns.get(m.to);
-      if (target) target.send(JSON.stringify({ t: 'signal', from: from.id, data: m.data }));
+      let target = this.conns.get(m.to);
+      if (target && now - (this.seen.get(target) ?? 0) > STALE_MS) {
+        this.leave(target);
+        target.close(4002, 'timeout');
+        target = undefined;
+      }
+      if (target) target.send(JSON.stringify({ t: 'signal', from: from.id, fromName: from.name, data: m.data }));
       else this.onUndelivered?.(m.to, from, m.data);
     }
   }

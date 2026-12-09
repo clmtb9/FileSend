@@ -149,11 +149,14 @@ server.on('upgrade', (req, socket, head) => {
     let room = rooms.get(key);
     if (!room) {
       room = new Room(roomMax(key), (to, from, data: any) => {
-        if (!key.startsWith('pair:') || data?.t !== 'r2-file') return;
+        if (!key.startsWith('pair:') || (data?.t !== 'r2-file' && data?.t !== 'text')) return;
         const pk = `${key}:${to}`;
-        const list = pending.get(pk) ?? [];
-        list.push({ from: from.id, fromName: from.name, data, at: Date.now() });
-        pending.set(pk, list.slice(-50));
+        const now = Date.now();
+        const list = (pending.get(pk) ?? []).filter((x) => now - x.at < 24 * 3600_000);
+        list.push({ from: from.id, fromName: from.name, data, at: now });
+        const next = list.slice(-50);
+        while (next.length > 1 && JSON.stringify(next).length > 512_000) next.shift();
+        pending.set(pk, next);
       });
       rooms.set(key, room);
     }

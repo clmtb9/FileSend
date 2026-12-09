@@ -40,7 +40,8 @@ function devices(): Device[] {
 const nameOf = (id: string) => devices().find((d) => d.id === id)?.name ?? 'Appareil';
 
 function sendSignal(to: string, data: unknown, allowOffline = false): boolean {
-  for (const r of rooms.values()) if (r.peers.has(to) && r.send(to, data)) return true;
+  for (const [k, r] of rooms) if (k.startsWith('pair:') && r.peers.has(to) && r.send(to, data)) return true;
+  for (const [k, r] of rooms) if (!k.startsWith('pair:') && r.peers.has(to) && r.send(to, data)) return true;
   if (allowOffline) {
     const pair = getPairs().find((p) => p.peerId === to);
     if (pair) return !!rooms.get('pair:' + pair.pairId)?.send(to, data);
@@ -55,6 +56,18 @@ function connectRoom(key: string) {
     new RoomConn(key, me, {
       onPeers: renderDevices,
       onSignal: (from, data, fromName) => {
+        if (data?.t === 'text' && typeof data.text === 'string') {
+          const text = data.text.slice(0, 1_000_000);
+          const sender = nameOf(from) !== 'Appareil' ? nameOf(from) : fromName || 'Appareil';
+          addHistory({ dir: 'in', peer: sender, kind: 'text', name: 'Texte', size: text.length, text, status: 'ok' });
+          renderHistory();
+          toast(`Texte reçu de ${sender}`, {
+            label: 'Copier',
+            fn: () => copyText(text).then((ok) => toast(ok ? 'Copié' : 'Copie impossible')),
+          });
+          alertReceive('FileSend — Texte reçu', `Message de ${sender}`);
+          return;
+        }
         if (data?.t === 'r2-file' && typeof data.id === 'string' && typeof data.url === 'string') {
           const name = String(data.name || 'fichier').slice(0, 255);
           const size = Number(data.size) || 0;
@@ -434,13 +447,38 @@ async function sendFilesGuaranteed(peerId: string, items: Item[]) {
   }
 }
 
+const WS_TEXT_MAX = 120_000;
+
+async function sendTextGuaranteed(peerId: string, text: string, kind: 'text' | 'clipboard' = 'text'): Promise<'sent' | 'queued'> {
+  const payload = { t: 'text', text, kind };
+  const encodedLen = JSON.stringify({ to: peerId, data: payload }).length;
+  const online = [...rooms.values()].some((r) => r.peers.has(peerId));
+  if (encodedLen > WS_TEXT_MAX) {
+    if (!online) throw new Error('Texte trop volumineux pour un envoi hors ligne (max ~100 Ko)');
+    await mgr.sendText(peerId, text, kind);
+    return 'sent';
+  }
+  if (!sendSignal(peerId, payload, true)) {
+    throw new Error([...rooms.values()].some((r) => r.open) ? 'Appareil destinataire hors ligne' : 'Serveur injoignable');
+  }
+  addHistory({ dir: 'out', peer: nameOf(peerId), kind: 'text', name: 'Texte', size: text.length, text, status: 'ok' });
+  renderHistory();
+  return online ? 'sent' : 'queued';
+}
+
 function sendShare(id: string) {
   const s = share;
   if (!s) return;
   share = null;
   renderBanner();
   if (s.items.length) guard(sendFilesGuaranteed(id, s.items));
-  if (s.text) guard(mgr.sendText(id, s.text));
+  if (s.text) {
+    guard(
+      sendTextGuaranteed(id, s.text).then((m) =>
+        toast(m === 'queued' ? 'Texte en attente (livré à la reconnexion)' : 'Texte envoyé'),
+      ),
+    );
+  }
 }
 
 function deviceSheet(id: string) {
@@ -454,9 +492,11 @@ function deviceSheet(id: string) {
            <button class="btn" data-a="text">✍️ Envoyer du texte / un lien</button>
            <button class="btn" data-a="clip">📋 Envoyer mon presse-papier</button>`
         : d.paired
-          ? `<p class="muted">Appareil hors ligne : le fichier sera déposé et livré automatiquement dès sa prochaine connexion.</p>
+          ? `<p class="muted">Appareil hors ligne : fichiers et textes seront livrés automatiquement dès sa prochaine connexion.</p>
              <button class="btn" data-a="files">📄 Envoyer des fichiers</button>
-             <button class="btn" data-a="folder">📁 Envoyer un dossier</button>`
+             <button class="btn" data-a="folder">📁 Envoyer un dossier</button>
+             <button class="btn" data-a="text">✍️ Envoyer du texte / un lien</button>
+             <button class="btn" data-a="clip">📋 Envoyer mon presse-papier</button>`
           : '<p class="muted">Appareil hors ligne : ouvrez FileSend dessus pour l\'atteindre.</p>'
     }
     ${d.paired ? '<button class="btn danger" data-a="forget">Oublier cet appareil</button>' : ''}
@@ -474,7 +514,15 @@ function deviceSheet(id: string) {
       m.close();
       navigator.clipboard
         .readText()
-        .then((t) => (t ? guard(mgr.sendText(id, t, 'clipboard')) : toast('Presse-papier vide')))
+        .then((t) =>
+          t
+            ? guard(
+                sendTextGuaranteed(id, t, 'clipboard').then((mode) =>
+                  toast(mode === 'queued' ? 'Presse-papier en attente (livré à la reconnexion)' : 'Presse-papier envoyé'),
+                ),
+              )
+            : toast('Presse-papier vide'),
+        )
         .catch(() => {
           toast('Accès au presse-papier refusé : collez le texte ici.');
           textModal(id);
@@ -508,8 +556,8 @@ function textModal(id: string) {
       btn.textContent = 'Envoi…';
       tmsg.textContent = '';
       try {
-        await mgr.sendText(id, ta.value);
-        toast('Texte envoyé');
+        const mode = await sendTextGuaranteed(id, ta.value);
+        toast(mode === 'queued' ? 'Texte en attente (livré à la reconnexion)' : 'Texte envoyé');
         m.close();
       } catch (err: any) {
         const msg = err?.message || String(err);
@@ -741,7 +789,7 @@ document.addEventListener('click', async (e) => {
   switch (el.dataset.act) {
     case 'device': {
       const dev = devices().find((d) => d.id === id);
-      return share && dev && (dev.online || (dev.paired && !share.text)) ? sendShare(id) : deviceSheet(id);
+      return share && dev && (dev.online || dev.paired) ? sendShare(id) : deviceSheet(id);
     }
     case 'pair':
       return pairModal();
