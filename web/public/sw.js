@@ -1,4 +1,4 @@
-const CACHE = 'filesend-v10';
+const CACHE = 'filesend-v11';
 const SHELL = ['/', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
@@ -57,6 +57,37 @@ self.addEventListener('fetch', (e) => {
         })
         .catch(() => hit);
       return hit || net;
+    }),
+  );
+});
+
+self.addEventListener('push', (e) => {
+  const data = (() => {
+    try {
+      return e.data?.json() || {};
+    } catch {
+      return {};
+    }
+  })();
+  e.waitUntil(
+    self.registration.showNotification(data.title || 'FileSend', {
+      body: data.body || 'Nouvel élément reçu — ouvrez FileSend pour le récupérer.',
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      tag: 'filesend-incoming',
+      renotify: true,
+    }),
+  );
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const c of clients) {
+        if ('focus' in c) return c.focus();
+      }
+      return self.clients.openWindow('/');
     }),
   );
 });

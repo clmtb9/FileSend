@@ -22,5 +22,25 @@
       "url": "url",
       "files": [{ "name": "files", "accept": ["*/*"] }]
     }
-  }
+  },
+  "shortcuts": [
+    {
+      "name": "Envoyer un fichier",
+      "short_name": "Fichier",
+      "url": "/?action=send-file",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Envoyer un texte",
+      "short_name": "Texte",
+      "url": "/?action=send-text",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Créer un lien 24h",
+      "short_name": "Lien 24h",
+      "url": "/?action=share-link",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
 }

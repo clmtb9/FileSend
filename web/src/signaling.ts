@@ -108,6 +108,12 @@ export class RoomConn {
     return true;
   }
 
+  sendRaw(data: unknown): boolean {
+    if (this.ws?.readyState !== 1) return false;
+    this.ws.send(JSON.stringify(data));
+    return true;
+  }
+
   close() {
     this.closed = true;
     clearTimeout(this.timer);

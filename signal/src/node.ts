@@ -41,15 +41,23 @@ async function handleLocalR2(req: http.IncomingMessage, res: http.ServerResponse
   if (req.method === 'PUT' && p === '/api/r2/put') {
     const id = crypto.randomBytes(18).toString('base64url');
     const name = (url.searchParams.get('name') || 'fichier').slice(0, 255);
+    const burn = url.searchParams.get('burn') === '1';
+    const enc = url.searchParams.get('enc') === '1';
     fs.writeFileSync(path.join(R2_DIR, id), await readBody(req));
-    fs.writeFileSync(path.join(R2_DIR, id + '.json'), JSON.stringify({ name, type: req.headers['content-type'] || 'application/octet-stream' }));
+    fs.writeFileSync(
+      path.join(R2_DIR, id + '.json'),
+      JSON.stringify({ name, type: req.headers['content-type'] || 'application/octet-stream', burn, enc }),
+    );
     return json({ id, url: '/api/r2/get/' + id });
   }
   if (req.method === 'POST' && p === '/api/r2/start') {
     const b = JSON.parse((await readBody(req)).toString() || '{}');
     const id = crypto.randomBytes(18).toString('base64url');
     fs.writeFileSync(path.join(R2_DIR, id + '.part'), '');
-    fs.writeFileSync(path.join(R2_DIR, id + '.json'), JSON.stringify({ name: b.name || 'fichier', type: b.type || 'application/octet-stream' }));
+    fs.writeFileSync(
+      path.join(R2_DIR, id + '.json'),
+      JSON.stringify({ name: b.name || 'fichier', type: b.type || 'application/octet-stream', burn: !!b.burn, enc: !!b.enc }),
+    );
     return json({ id, uploadId: id });
   }
   if (req.method === 'PUT' && p === '/api/r2/part') {
@@ -73,6 +81,24 @@ async function handleLocalR2(req: http.IncomingMessage, res: http.ServerResponse
     }
     return json({ ok: true });
   }
+  if (req.method === 'GET' && p.startsWith('/api/r2/meta/')) {
+    const id = p.slice('/api/r2/meta/'.length);
+    const file = path.join(R2_DIR, id);
+    if (!VALID_ID.test(id) || !fs.existsSync(file)) {
+      res.writeHead(404).end('Introuvable');
+      return;
+    }
+    const meta = JSON.parse(fs.readFileSync(file + '.json', 'utf8'));
+    const stat = fs.statSync(file);
+    return json({
+      id,
+      name: meta.name || 'fichier',
+      size: stat.size,
+      type: meta.type || 'application/octet-stream',
+      burn: !!meta.burn,
+      encrypted: !!meta.enc,
+    });
+  }
   if (req.method === 'GET' && p.startsWith('/api/r2/get/')) {
     const id = p.slice('/api/r2/get/'.length);
     const file = path.join(R2_DIR, id);
@@ -83,13 +109,47 @@ async function handleLocalR2(req: http.IncomingMessage, res: http.ServerResponse
     const meta = JSON.parse(fs.readFileSync(file + '.json', 'utf8'));
     const stat = fs.statSync(file);
     const disp = url.searchParams.get('inline') === '1' ? 'inline' : 'attachment';
+    const rangeHdr = req.headers.range;
+    if (rangeHdr && stat.size > 0) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHdr.trim());
+      if (m && (m[1] !== '' || m[2] !== '')) {
+        let start = m[1] === '' ? Math.max(0, stat.size - Number(m[2])) : Number(m[1]);
+        let end = m[1] === '' ? stat.size - 1 : m[2] === '' ? stat.size - 1 : Math.min(Number(m[2]), stat.size - 1);
+        if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= stat.size) {
+          res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` }).end();
+          return;
+        }
+        res.writeHead(206, {
+          'Content-Type': meta.type || 'application/octet-stream',
+          'Content-Length': end - start + 1,
+          'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+          'Content-Disposition': `${disp}; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
+          'Accept-Ranges': 'bytes',
+        });
+        fs.createReadStream(file, { start, end }).pipe(res);
+        return;
+      }
+    }
     res.writeHead(200, {
       'Content-Type': meta.type || 'application/octet-stream',
       'Content-Length': stat.size,
       'Content-Disposition': `${disp}; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
       'Accept-Ranges': 'bytes',
     });
-    fs.createReadStream(file).pipe(res);
+    const stream = fs.createReadStream(file);
+    let completed = false;
+    if (meta.burn && disp !== 'inline') {
+      stream.on('end', () => {
+        completed = true;
+      });
+      res.on('finish', () => {
+        if (completed) {
+          fs.rmSync(file, { force: true });
+          fs.rmSync(file + '.json', { force: true });
+        }
+      });
+    }
+    stream.pipe(res);
     return;
   }
   if (req.method === 'DELETE' && p.startsWith('/api/r2/del/')) {
@@ -108,6 +168,11 @@ const server = http.createServer((req, res) => {
   const pathname = decodeURIComponent(url.pathname);
   if (pathname.startsWith('/api/r2/')) {
     void handleLocalR2(req, res, url);
+    return;
+  }
+  if (pathname === '/api/push/vapid') {
+    res.writeHead(501, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Push indisponible en mode local' }));
     return;
   }
   if (pathname === '/turn') {
@@ -149,7 +214,7 @@ server.on('upgrade', (req, socket, head) => {
     let room = rooms.get(key);
     if (!room) {
       room = new Room(roomMax(key), (to, from, data: any) => {
-        if (!key.startsWith('pair:') || (data?.t !== 'r2-file' && data?.t !== 'text')) return;
+        if (!key.startsWith('pair:') || (data?.t !== 'r2-file' && data?.t !== 'text' && data?.t !== 'enc' && data?.t !== 'ack')) return;
         const pk = `${key}:${to}`;
         const now = Date.now();
         const list = (pending.get(pk) ?? []).filter((x) => now - x.at < 24 * 3600_000);
@@ -173,7 +238,15 @@ server.on('upgrade', (req, socket, head) => {
         for (const m of list) conn.send(JSON.stringify({ t: 'signal', from: m.from, fromName: m.fromName, data: m.data }));
       }
     }
-    ws.on('message', (d) => room!.message(conn, d.toString()));
+    ws.on('message', (d) => {
+      const raw = d.toString();
+      if (key.startsWith('pair:')) {
+        try {
+          if (JSON.parse(raw)?.t === 'push-sub') return;
+        } catch {}
+      }
+      room!.message(conn, raw);
+    });
     ws.on('close', () => {
       room!.leave(conn);
       if (room!.size === 0) rooms.delete(key);

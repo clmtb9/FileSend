@@ -19,15 +19,22 @@
       <div class="me">
         <span id="status" class="dot"></span>
         <button id="me" class="link" data-act="rename"></button>
+        <button id="notif-btn" class="link icon-btn" data-act="notifs" title="Notifications" aria-label="Notifications">
+          🔔<span id="notif-badge" class="pill-badge" hidden>0</span>
+        </button>
         <button class="link" data-act="settings" title="Réglages">⚙️</button>
       </div>
     </header>
     <main>
       <div id="banner"></div>
       <section>
-        <div class="row">
+        <div class="row" style="flex-wrap:wrap">
           <h2>Appareils</h2>
-          <button class="primary" data-act="pair">＋ Coupler un appareil</button>
+          <div class="actions">
+            <button class="btn alt" data-act="share-link">🔗 Lien 24h</button>
+            <button class="btn alt" data-act="multi">👥 Multi-envoi</button>
+            <button class="primary" data-act="pair">＋ Coupler un appareil</button>
+          </div>
         </div>
         <div id="devices" class="grid"></div>
       </section>
@@ -37,16 +44,23 @@
       </section>
       <section id="inbox-sec" hidden>
         <div class="row">
-          <h2>Fichiers reçus</h2>
+          <h2 id="inbox-title">Fichiers reçus</h2>
           <button class="link" data-act="clear-inbox">Tout supprimer</button>
         </div>
         <div id="inbox"></div>
       </section>
       <section>
         <div class="row">
-          <h2>Historique</h2>
-          <button class="link" data-act="clear-history">Effacer</button>
+          <div class="title-group">
+            <h2>Échanges</h2>
+            <span id="exch-unread" class="pill-badge" hidden>0</span>
+          </div>
+          <div class="actions">
+            <button id="mark-all-read" class="link" data-act="mark-all-read" hidden>Tout marquer lu</button>
+            <button class="link" data-act="clear-history">Effacer</button>
+          </div>
         </div>
+        <div id="exch-filters" class="filter-pills"></div>
         <div id="history"></div>
       </section>
     </main>

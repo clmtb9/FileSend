@@ -48,6 +48,8 @@ export interface Transfer {
   done: number;
   status: 'pending' | 'active' | 'done' | 'failed' | 'cancelled' | 'rejected';
   error?: string;
+  startedAt?: number;
+  speed?: number;
 }
 
 export interface Hooks {
@@ -312,6 +314,7 @@ export class PeerManager {
         return;
       }
       t.status = 'active';
+      t.startedAt = Date.now();
       this.hooks.onChange();
       for (let i = 0; i < files.length; i++) {
         await this.streamFile(c, o, files[i], items[i].file);
@@ -328,10 +331,22 @@ export class PeerManager {
     }
   }
 
+  private trackSpeed(t: Transfer, state: { at: number; bytes: number }) {
+    const now = performance.now();
+    const dt = (now - state.at) / 1000;
+    if (dt >= 0.25) {
+      const inst = (t.done - state.bytes) / dt;
+      t.speed = t.speed ? t.speed * 0.65 + inst * 0.35 : inst;
+      state.at = now;
+      state.bytes = t.done;
+    }
+  }
+
   private async streamFile(c: Conn, o: Outgoing, meta: FileMeta, file: File) {
     const dc = c.dc!;
     o.acked = 0;
     let sent = 0;
+    const speedState = { at: performance.now(), bytes: o.t.done };
     const done = new Promise<void>((res) => o.doneWaiters.set(meta.id, res));
     dc.send(JSON.stringify({ k: 'start', oid: o.t.id, id: meta.id }));
     for (let off = 0; off < file.size && !o.cancelled; off += READ) {
@@ -349,6 +364,7 @@ export class PeerManager {
         dc.send(new Uint8Array(buf, p, len));
         sent += len;
         o.t.done += len;
+        this.trackSpeed(o.t, speedState);
         this.notify();
       }
     }
@@ -378,7 +394,17 @@ export class PeerManager {
   private async onMessage(c: Conn, m: any) {
     if (m.k === 'text') {
       const text = String(m.text).slice(0, 1_000_000);
-      addHistory({ dir: 'in', peer: this.hooks.nameOf(c.peerId), kind: 'text', name: 'Texte', size: text.length, text, status: 'ok' });
+      addHistory({
+        dir: 'in',
+        peer: this.hooks.nameOf(c.peerId),
+        peerId: c.peerId,
+        kind: 'text',
+        name: 'Texte',
+        size: text.length,
+        text,
+        status: 'ok',
+        unread: true,
+      });
       this.hooks.onChange();
       this.hooks.onText(c.peerId, text, m.kind);
     } else if (m.k === 'answer') {
@@ -420,12 +446,20 @@ export class PeerManager {
     }
   }
 
+  private inSpeed = new WeakMap<Transfer, { at: number; bytes: number }>();
+
   private async onChunk(c: Conn, buf: ArrayBuffer) {
     for (const inc of c.incoming.values()) {
       if (inc.t.status !== 'active' || !inc.cur || !inc.rec) continue;
       await inc.rec.write(buf);
       inc.cur.got += buf.byteLength;
       inc.t.done += buf.byteLength;
+      let st = this.inSpeed.get(inc.t);
+      if (!st) {
+        st = { at: performance.now(), bytes: 0 };
+        this.inSpeed.set(inc.t, st);
+      }
+      this.trackSpeed(inc.t, st);
       if (inc.cur.got - inc.cur.acked >= ACK_EVERY) {
         inc.cur.acked = inc.cur.got;
         c.dc!.send(JSON.stringify({ k: 'ack', oid: inc.t.id, n: inc.cur.got }));
@@ -441,6 +475,7 @@ export class PeerManager {
     if (!c || !inc || t.status !== 'pending') return;
     inc.rec = rec;
     t.status = 'active';
+    t.startedAt = Date.now();
     c.dc!.send(JSON.stringify({ k: 'answer', oid: t.id, ok: true }));
     this.hooks.onChange();
   }
@@ -512,10 +547,12 @@ export class PeerManager {
       addHistory({
         dir: t.dir,
         peer: t.peerName,
+        peerId: t.peerId,
         kind: 'file',
         name: label,
         size: t.total,
         status: status === 'done' ? 'ok' : status === 'failed' ? 'fail' : 'cancel',
+        unread: t.dir === 'in' && status === 'done',
       });
     }
     this.hooks.onChange();

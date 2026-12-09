@@ -1,4 +1,5 @@
 import { Room, roomKey, roomMax, sanitizePeer } from '../../shared/room';
+import { generateVapidKeys, sendWebPush, vapidFromRawEnv, type PushSub, type VapidKeys } from './push';
 
 interface Env {
   ROOM: DurableObjectNamespace;
@@ -6,9 +7,13 @@ interface Env {
   BUCKET?: R2Bucket;
   TURN_KEY_ID?: string;
   TURN_API_TOKEN?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
 }
 
 const VALID_ID = /^[A-Za-z0-9_-]{16,40}$/;
+let cachedVapid: VapidKeys | null = null;
 
 function randId() {
   const b = new Uint8Array(18);
@@ -16,7 +21,7 @@ function randId() {
   return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 }
 
-async function handleR2(req: Request, bucket: R2Bucket | undefined, url: URL): Promise<Response> {
+async function handleR2(req: Request, bucket: R2Bucket | undefined, url: URL, ctx: ExecutionContext): Promise<Response> {
   if (!bucket) return new Response('R2 non configuré', { status: 503 });
   const p = url.pathname;
 
@@ -24,7 +29,10 @@ async function handleR2(req: Request, bucket: R2Bucket | undefined, url: URL): P
     const id = randId();
     const name = (url.searchParams.get('name') || 'fichier').slice(0, 255);
     const type = req.headers.get('content-type') || 'application/octet-stream';
-    await bucket.put('files/' + id, req.body, { httpMetadata: { contentType: type }, customMetadata: { name } });
+    const customMetadata: Record<string, string> = { name };
+    if (url.searchParams.get('burn') === '1') customMetadata.burn = '1';
+    if (url.searchParams.get('enc') === '1') customMetadata.enc = '1';
+    await bucket.put('files/' + id, req.body, { httpMetadata: { contentType: type }, customMetadata });
     return Response.json({ id, url: '/api/r2/get/' + id });
   }
 
@@ -33,9 +41,12 @@ async function handleR2(req: Request, bucket: R2Bucket | undefined, url: URL): P
     const id = randId();
     const name = String(body.name || 'fichier').slice(0, 255);
     const type = String(body.type || 'application/octet-stream');
+    const customMetadata: Record<string, string> = { name };
+    if (body.burn) customMetadata.burn = '1';
+    if (body.enc) customMetadata.enc = '1';
     const up = await bucket.createMultipartUpload('files/' + id, {
       httpMetadata: { contentType: type },
-      customMetadata: { name },
+      customMetadata,
     });
     return Response.json({ id, uploadId: up.uploadId });
   }
@@ -70,6 +81,21 @@ async function handleR2(req: Request, bucket: R2Bucket | undefined, url: URL): P
     return Response.json({ ok: true });
   }
 
+  if (req.method === 'GET' && p.startsWith('/api/r2/meta/')) {
+    const id = p.slice('/api/r2/meta/'.length);
+    if (!VALID_ID.test(id)) return new Response('Bad request', { status: 400 });
+    const obj = await bucket.head('files/' + id);
+    if (!obj) return new Response('Fichier expiré ou introuvable', { status: 404 });
+    return Response.json({
+      id,
+      name: obj.customMetadata?.name || 'fichier',
+      size: obj.size,
+      type: obj.httpMetadata?.contentType || 'application/octet-stream',
+      burn: obj.customMetadata?.burn === '1',
+      encrypted: obj.customMetadata?.enc === '1',
+    });
+  }
+
   if (req.method === 'GET' && p.startsWith('/api/r2/get/')) {
     const id = p.slice('/api/r2/get/'.length);
     if (!VALID_ID.test(id)) return new Response('Bad request', { status: 400 });
@@ -92,6 +118,16 @@ async function handleR2(req: Request, bucket: R2Bucket | undefined, url: URL): P
       return new Response(obj.body, { status: 206, headers });
     }
     headers.set('content-length', String(obj.size));
+    if (obj.customMetadata?.burn === '1' && disp !== 'inline' && obj.body) {
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+      ctx.waitUntil(
+        obj.body
+          .pipeTo(writable)
+          .then(() => bucket.delete('files/' + id))
+          .catch(() => {}),
+      );
+      return new Response(readable, { status: 200, headers });
+    }
     return new Response(obj.body, { status: 200, headers });
   }
 
@@ -137,13 +173,23 @@ async function getTurnServers(env: Env) {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     if (url.pathname === '/turn') {
       return Response.json({ iceServers: await getTurnServers(env) }, { headers: { 'cache-control': 'no-store' } });
     }
+    if (url.pathname === '/api/push/vapid') {
+      if (env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY) {
+        return Response.json({ publicKey: env.VAPID_PUBLIC_KEY }, { headers: { 'cache-control': 'no-store' } });
+      }
+      const res = await env.ROOM.get(env.ROOM.idFromName('sys:vapid')).fetch('https://internal/vapid');
+      return new Response(res.body, {
+        status: res.status,
+        headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+      });
+    }
     if (url.pathname.startsWith('/api/r2/')) {
-      return handleR2(req, env.BUCKET, url);
+      return handleR2(req, env.BUCKET, url, ctx);
     }
     if (url.pathname !== '/ws') return env.ASSETS.fetch(req);
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected websocket', { status: 426 });
@@ -167,11 +213,35 @@ interface QueuedMsg {
 export class RoomDO {
   private room?: Room;
   private storeQ: Promise<void> = Promise.resolve();
+  private origin = '';
 
-  constructor(private state: DurableObjectState) {}
+  constructor(
+    private state: DurableObjectState,
+    private env: Env,
+  ) {}
+
+  private async notifyPush(to: string, origin: string) {
+    try {
+      const sub = await this.state.storage.get<PushSub>('push:' + to);
+      if (!sub?.endpoint) return;
+      if (!cachedVapid) {
+        if (this.env.VAPID_PUBLIC_KEY && this.env.VAPID_PRIVATE_KEY) {
+          cachedVapid = vapidFromRawEnv(this.env.VAPID_PUBLIC_KEY, this.env.VAPID_PRIVATE_KEY);
+        }
+        if (!cachedVapid) {
+          const res = await this.env.ROOM.get(this.env.ROOM.idFromName('sys:vapid')).fetch('https://internal/vapid-keys');
+          if (res.ok) cachedVapid = (await res.json()) as VapidKeys;
+        }
+      }
+      if (!cachedVapid) return;
+      const result = await sendWebPush(sub, cachedVapid, this.env.VAPID_SUBJECT || origin);
+      if (result === 'gone') await this.state.storage.delete('push:' + to);
+    } catch {}
+  }
 
   private enqueue(key: string, to: string, msg: QueuedMsg) {
     if (!key.startsWith('pair:')) return;
+    const origin = this.origin;
     this.storeQ = this.storeQ
       .then(async () => {
         const k = 'pending:' + to;
@@ -180,6 +250,9 @@ export class RoomDO {
         const next = [...prev, msg].slice(-50);
         while (next.length > 1 && JSON.stringify(next).length > 512_000) next.shift();
         await this.state.storage.put(k, next);
+        if ((msg.data as any)?.t !== 'ack') {
+          this.state.waitUntil(this.notifyPush(to, origin));
+        }
       })
       .catch(() => {});
   }
@@ -203,11 +276,25 @@ export class RoomDO {
 
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
+    if (url.hostname === 'internal') {
+      let keys = await this.state.storage.get<VapidKeys>('vapid');
+      if (!keys) {
+        keys = await generateVapidKeys();
+        await this.state.storage.put('vapid', keys);
+      }
+      if (url.pathname === '/vapid') return Response.json({ publicKey: keys.publicKey });
+      if (url.pathname === '/vapid-keys') return Response.json(keys);
+      return new Response('Not found', { status: 404 });
+    }
+
+    this.origin = url.origin;
     const key = req.headers.get('X-Room-Key') || '';
     const peer = sanitizePeer(url.searchParams);
     if (!peer) return new Response('Bad request', { status: 400 });
     this.room ??= new Room(roomMax(key), (to, from, data: any) => {
-      if (data?.t === 'r2-file' || data?.t === 'text') this.enqueue(key, to, { from: from.id, fromName: from.name, data, at: Date.now() });
+      if (data?.t === 'r2-file' || data?.t === 'text' || data?.t === 'enc' || data?.t === 'ack') {
+        this.enqueue(key, to, { from: from.id, fromName: from.name, data, at: Date.now() });
+      }
     });
     const room = this.room;
 
@@ -228,7 +315,23 @@ export class RoomDO {
     };
     if (room.join(conn) && key.startsWith('pair:')) this.flush(conn.id, conn.send);
     server.addEventListener('message', (e) => {
-      if (typeof e.data === 'string') room.message(conn, e.data);
+      if (typeof e.data === 'string') {
+        if (key.startsWith('pair:')) {
+          try {
+            const m = JSON.parse(e.data);
+            if (m?.t === 'push-sub') {
+              this.storeQ = this.storeQ
+                .then(async () => {
+                  if (m.sub) await this.state.storage.put('push:' + conn.id, m.sub as PushSub);
+                  else await this.state.storage.delete('push:' + conn.id);
+                })
+                .catch(() => {});
+              return;
+            }
+          } catch {}
+        }
+        room.message(conn, e.data);
+      }
     });
     const leave = () => room.leave(conn);
     server.addEventListener('close', leave);
